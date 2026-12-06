@@ -25,7 +25,7 @@ hiddenimports = [
     "PIL._tkinter_finder",
 ]
 
-for pkg in ("webview", "clr_loader", "pythonnet"):
+for pkg in ("webview", "clr_loader", "pythonnet", "certifi"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
