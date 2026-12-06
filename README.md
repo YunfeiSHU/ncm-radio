@@ -90,7 +90,10 @@ NcmRadio.pyw
 全部计算基于纯 Python 标准库与 `math` 完成，结果持久化于 SQLite `user_profile` 表：
 
 1. **基础行为权重**：遍历 `user_library`，对每首曲目计算基础贡献：
-   $$\text{base} = 1.0 + 0.6 \cdot \mathbb{I}(\text{is\_favorite}) + \min\bigl(2.5,\; 0.5\ln(1 + \text{play\_count})\bigr) + \min\bigl(0.5,\; 0.15 \cdot |\text{playlists}|\bigr)$$
+
+   ```math
+   \text{base} = 1.0 + 0.6 \cdot \mathbb{I}(\text{favorite}) + \min\bigl(2.5,\; 0.5\ln(1 + \text{playCount})\bigr) + \min\bigl(0.5,\; 0.15 \cdot |\text{playlists}|\bigr)
+   ```
 2. **抑制头部垄断**：将基础分累加至歌手与风格标签（同时把自建歌单名称作为弱风格信号），再经 `math.log1p` 压缩并按峰值归一化到 $[0, 1]$，避免单曲循环极多的某个歌手吞没整体画像。
 3. **实时反馈叠加修正**：
    - `like`：对应歌手权重 `+0.3`、标签权重 `+0.2`；
@@ -110,7 +113,10 @@ NcmRadio.pyw
 - **轨道 B：未收藏发现（`recommend_discovery`）**：
   1. **严格硬过滤与跨版本去重**：排除已收藏与已拉黑的 `song_id`；通过 `app/utils.py` 中的 `dedupe_key` 正则剥离中英文括号内容及 `Live / Remix / 伴奏 / 翻唱 / Remastered` 等后缀，对「标准化歌名 + 排序歌手名」去重，防止收藏歌曲的其它版本或重复候选混入。
   2. **多维相似度与可控探索**：分别计算歌手匹配 $S_{\text{artist}}$、标签/场景匹配 $S_{\text{tag}}$、年代匹配 $S_{\text{decade}}$ 与热度高斯匹配 $S_{\text{pop}} = \exp\bigl(-\frac{(pop-\mu)^2}{2\sigma^2}\bigr)$，按权重加和得到内容分 `base`，再与随机探索项混合：
-     $$\text{score} = (1 - \text{explore\_rate}) \cdot \text{base} + \text{explore\_rate} \cdot \epsilon,\quad \epsilon \sim U(0, 1)$$
+
+     ```math
+     \text{score} = (1 - r_{\text{explore}}) \cdot \text{base} + r_{\text{explore}} \cdot \epsilon,\quad \epsilon \sim U(0, 1)
+     ```
   3. **短期防重与多样性重排**：将近 6 小时内出现过的发现曲目后置（`recent_discovery` 最多保留 7 天 / 500 条），并通过 `_diversify` 限制单批中同一歌手最多出现 `max_per_artist` 首（默认 2 首）。
 - **推荐理由生成（`app/engine/explainer.py`）**：提取命中的最高维度（如「收藏 2 年没重温了」「曾经循环过很多次」「和你常听的 XXX 风格接近」「适合深夜场景」等），拼装成不超过 3 段的自然中文短句。
 
