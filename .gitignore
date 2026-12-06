@@ -8,6 +8,8 @@ venv/
 .tmp/
 data/
 .env
-build/
-dist/
+/build/
+/dist/
 packaging/app.ico
+frontend/node_modules/
+*.tsbuildinfo

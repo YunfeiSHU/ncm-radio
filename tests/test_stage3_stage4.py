@@ -65,6 +65,11 @@ def test_ncm_web_client_direct_dispatch(db, config, tmp_path, monkeypatch):
     assert url_res["ok"] is True and url_res["url"] == "https://cdn.example/a.mp3"
     assert any("interface3.music.163.com/eapi/song/enhance/player/url/v1" in u for u in posted)
 
+    assert adapter.web_client.call("/song/like", {"id": "1001", "like": "true"})["code"] == 200
+    assert adapter.web_client.call("/fm_trash", {"id": "1001"})["code"] == 200
+    assert any("/weapi/song/like" in u for u in posted)
+    assert any("/weapi/v1/radio/trash/add" in u for u in posted)
+
 
 def test_dpapi_session_encryption_and_legacy_compat(db, config, tmp_path):
     plain = "MUSIC_U=deadbeef1234; __csrf=cafe"

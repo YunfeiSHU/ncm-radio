@@ -115,6 +115,14 @@ def test_full_flow(client):
     assert entry["is_favorite"] is True
     assert entry["play_count"] == 1
 
+    # 6.1 取消喜欢 → is_favorite 恢复 False
+    unlike_res = client.post(
+        "/api/feedback",
+        json={"song_id": liked_id, "track_type": "collected", "action": "unlike"},
+    ).json()
+    assert unlike_res["ok"] is True
+    assert client.app.state.db.get_library_entry(liked_id)["is_favorite"] is False
+
     # 7. 收藏库现在包含这首，发现轨道不得再推它
     after_like = client.get(
         "/api/recommend/discovery", params={"limit": 50, "explore_rate": 0.0}

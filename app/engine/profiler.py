@@ -122,6 +122,13 @@ class UserProfiler:
                         artist_names.setdefault(artist_id, artist_labels[index])
                 for tag in tags:
                     like_tag[tag] += 1
+            elif action == "unlike":
+                for artist_id in artists:
+                    if like_artist[artist_id] > 0:
+                        like_artist[artist_id] -= 1
+                for tag in tags:
+                    if like_tag[tag] > 0:
+                        like_tag[tag] -= 1
             elif action == "dislike":
                 for artist_id in artists:
                     dislike_artist[artist_id] += 1

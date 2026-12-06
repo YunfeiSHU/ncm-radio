@@ -27,12 +27,12 @@ def _artist_counts(items):
 
 
 def test_collected_rediscover(recommender, seeded_db):
-    items = recommender.recommend_collected(limit=10, mode="rediscover")
+    items = recommender.recommend_collected(limit=10, mode="heard")
 
     assert len(items) == 10
     assert all(item.track_type == "collected" for item in items)
     assert all(item.song_id in seeded_db.get_library_song_ids() for item in items)
-    assert all(item.reason for item in items)
+    assert all(item.reason == "" for item in items)
     assert max(_artist_counts(items).values()) <= 2
 
 
@@ -40,7 +40,7 @@ def test_collected_comfort(recommender):
     items = recommender.recommend_collected(limit=6, mode="comfort")
     assert len(items) == 6
     assert all(item.track_type == "collected" for item in items)
-    assert all(item.reason for item in items)
+    assert all(item.reason == "" for item in items)
 
 
 def test_collected_cooldown_backfill_oldest_first(db, config):

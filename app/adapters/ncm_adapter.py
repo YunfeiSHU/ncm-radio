@@ -698,6 +698,36 @@ class NCMAdapter(BaseMusicAdapter):
         self._url_cache[cache_key] = (result, time.time() + 300)
         return dict(result)
 
+    # ------------------------------------------------------------------ 反馈双向同步
+    def sync_feedback(self, song_id: str, action: str) -> tuple[bool, str]:
+        """将喜欢 / 取消喜欢 / 不喜欢同步写回网易云账号（仅 Cookie 登录态支持）。"""
+        sid = str(song_id).strip()
+        if not is_real_song_id(sid):
+            return False, "仅本地生效（非网易云曲目）"
+        if self.user.get("auth_mode") != "cookie" or len(self.http.cookies) == 0:
+            return False, "仅本地生效（导入 Cookie 后可同步至网易云）"
+
+        try:
+            if action in ("like", "unlike"):
+                like_flag = action == "like"
+                path = "/like" if self.transport == "http" else "/song/like"
+                resp = self._request(path, {"id": sid, "like": "true" if like_flag else "false"})
+                if resp.get("code") == 200:
+                    return True, "已同步红心到网易云" if like_flag else "已从网易云我喜欢移除"
+                msg = resp.get("message") or resp.get("msg") or f"code={resp.get('code')}"
+                return False, f"网易云同步未成功（{msg}），已保留本地状态"
+
+            if action == "dislike":
+                resp = self._request("/fm_trash", {"id": sid})
+                if resp.get("code") == 200:
+                    return True, "已同步网易云不再推荐"
+                msg = resp.get("message") or resp.get("msg") or f"code={resp.get('code')}"
+                return False, f"网易云同步未成功（{msg}），已本地拉黑"
+        except Exception as exc:
+            return False, f"网易云同步失败（{exc}），已保留本地操作"
+
+        return False, ""
+
     # ------------------------------------------------------------------ 本地
     @staticmethod
     def local_dir() -> str:

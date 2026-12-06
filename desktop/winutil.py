@@ -231,3 +231,20 @@ def set_app_user_model_id(app_id: str) -> None:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
         except (AttributeError, OSError):
             pass
+
+
+def style_frameless_window(hwnd: int) -> None:
+    """为无边框窗口启用 Win11 DWM 原生圆角与亚克力材质（Win10 自动降级忽略）。"""
+    if not IS_WIN or not hwnd:
+        return
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dwm_hwnd = wintypes.HWND(int(hwnd))
+        # DWMWA_WINDOW_CORNER_PREFERENCE = 33 -> DWMWCP_ROUND = 2
+        corner = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(dwm_hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+        # DWMWA_SYSTEMBACKDROP_TYPE = 38 -> DWMSBT_TRANSIENTWINDOW = 3 (Acrylic)
+        backdrop = ctypes.c_int(3)
+        dwmapi.DwmSetWindowAttribute(dwm_hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
+    except (AttributeError, OSError, ValueError):
+        pass

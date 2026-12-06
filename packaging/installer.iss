@@ -2,7 +2,7 @@
 
 #define MyAppName "网易云随心听"
 #define MyAppExeName "NcmRadio.exe"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.0"
 
 [Setup]
 AppId={{8D6B4A31-5D1B-4C72-9F80-3A9B1E7E2026}

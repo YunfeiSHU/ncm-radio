@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+:root {
+  --bg-card: #12131a;
+  --text-main: #f5f5f8;
+  --text-muted: rgba(245, 245, 248, 0.58);
+  --surface: rgba(255, 255, 255, 0.08);
+  --surface-hover: rgba(255, 255, 255, 0.16);
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --track-rest: rgba(255, 255, 255, 0.18);
+  --accent: #ec4141;
+}
+
+[data-theme="light"] {
+  --bg-card: #f6f7fb;
+  --text-main: #18181f;
+  --text-muted: rgba(24, 24, 31, 0.58);
+  --surface: rgba(24, 24, 31, 0.06);
+  --surface-hover: rgba(24, 24, 31, 0.12);
+  --border-subtle: rgba(24, 24, 31, 0.1);
+  --track-rest: rgba(24, 24, 31, 0.15);
+  --accent: #e03434;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input[type="range"].mini-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].mini-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill, var(--accent)) 0%,
+    var(--slider-fill, var(--accent)) var(--prog, 0%),
+    var(--track-rest) var(--prog, 0%),
+    var(--track-rest) 100%
+  );
+  transition: height 0.15s ease;
+}
+
+input[type="range"].mini-slider:hover::-webkit-slider-runnable-track {
+  height: 4px;
+}
+
+input[type="range"].mini-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+input[type="range"].mini-slider:hover::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 99px;
+}

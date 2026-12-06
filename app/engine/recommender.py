@@ -16,7 +16,6 @@ from typing import Any
 from app.adapters.base import get_ncm_play_links
 from app.config import get_config
 from app.db import Database
-from app.engine.explainer import generate_reason
 from app.engine.profiler import UserProfiler
 from app.models import PlayLinks, RecommendedSong, ScoreBreakdown
 from app.utils import (
@@ -27,7 +26,7 @@ from app.utils import (
     now_iso,
 )
 
-VALID_MODES = {"rediscover", "comfort"}
+VALID_MODES = {"heard", "rediscover", "comfort"}
 TOP_K_TAG_VECTOR = 15
 RECENT_DISCOVERY_HOURS = 6.0
 RECENT_DISCOVERY_PENALTY = 0.2
@@ -141,9 +140,8 @@ class MusicRecommender:
 
         picked = self._diversify_with_backfill(scored_fresh, scored_stale, limit, max_per_artist)
         results: list[RecommendedSong] = []
-        for score, song, breakdown, debug_scores in picked:
-            reason = generate_reason("collected", song, debug_scores)
-            results.append(self._to_recommended(song, "collected", score, breakdown, reason))
+        for score, song, breakdown, _debug_scores in picked:
+            results.append(self._to_recommended(song, "collected", score, breakdown, ""))
 
         self.db.update_last_recommended([item.song_id for item in results])
         return results
@@ -252,9 +250,8 @@ class MusicRecommender:
 
         picked = self._diversify(scored, limit, max_per_artist)
         results: list[RecommendedSong] = []
-        for score, song, breakdown, debug_scores in picked:
-            reason = generate_reason("discovery", song, debug_scores)
-            results.append(self._to_recommended(song, "discovery", score, breakdown, reason))
+        for score, song, breakdown, _debug_scores in picked:
+            results.append(self._to_recommended(song, "discovery", score, breakdown, ""))
 
         self._remember_discovery(results)
         return results
@@ -289,19 +286,13 @@ class MusicRecommender:
         days_age = days_since(song.get("last_played_at") or song.get("added_at"))
         forget_score = _clamp((days_age or 0.0) / 730.0)
 
-        if mode == "comfort":
-            contrib = {
-                "play": 0.45 * play_score,
-                "artist": 0.30 * artist_w,
-                "tag": 0.25 * tag_w,
-            }
-        else:  # rediscover
-            contrib = {
-                "days": 0.45 * forget_score,
-                "play": 0.25 * play_score,
-                "artist": 0.20 * artist_w,
-                "tag": 0.10 * tag_w,
-            }
+        # 统一「听过的歌」打分：融合播放频次、歌手/标签偏好与时间唤醒，避免遗忘/常听重复拆分
+        contrib = {
+            "play": 0.35 * play_score,
+            "artist": 0.25 * artist_w,
+            "tag": 0.15 * tag_w,
+            "days": 0.25 * forget_score,
+        }
         score = sum(contrib.values())
 
         breakdown = ScoreBreakdown(

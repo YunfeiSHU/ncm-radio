@@ -48,10 +48,17 @@ def test_parse_hotkey():
 def test_settings_roundtrip(tmp_path):
     path = tmp_path / "desktop.json"
     s = Settings(path)
-    assert s.get("width") == 456
+    assert s.get("width") == 360 and s.get("height") == 176
     s.update(on_top=True, x=10)
     again = Settings(path)
     assert again.get("on_top") is True and again.get("x") == 10
+
+    # V1 旧尺寸配置升级到 V2 自动重置为紧凑尺寸
+    path.write_text('{"width": 456, "height": 780, "x": 100}', encoding="utf-8")
+    upgraded = Settings(path)
+    assert upgraded.get("ui_version") == 2
+    assert upgraded.get("width") == 360 and upgraded.get("height") == 176
+    assert upgraded.get("x") == 100
 
 
 def test_launch_command_quotes_args():

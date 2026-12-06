@@ -249,4 +249,23 @@ class NcmWebClient:
                 res["cookie"] = "; ".join(f"{c.name}={c.value}" for c in self.http.cookies)
             return res
 
+        if path in ("/song/like", "/like"):
+            sid = str(p.get("id") or "").strip()
+            raw_like = p.get("like", True)
+            if isinstance(raw_like, str):
+                like = raw_like.strip().lower() not in ("false", "0", "no")
+            else:
+                like = bool(raw_like)
+            return self._post_weapi(
+                "/weapi/song/like",
+                {"trackId": sid, "like": like, "time": 0, "alg": "itembased"},
+            )
+
+        if path == "/fm_trash":
+            sid = str(p.get("id") or "").strip()
+            return self._post_weapi(
+                "/weapi/v1/radio/trash/add",
+                {"songId": sid, "alg": "RT", "time": 0},
+            )
+
         raise ValueError(f"不支持的网易云接口路径: {path}")

@@ -181,11 +181,40 @@ def test_index_html_desktop_first_without_qr_login():
     assert 'id="localDirPanel"' in html
     assert "/api/ncm/stream/" in html
 
-    mini_html = (Path(ROOT_DIR) / "static" / "mini.html").read_text(encoding="utf-8")
-    assert "/api/ncm/stream/" in mini_html
-    assert "网易云随心听" in mini_html
-    assert "preserveCurrent" in mini_html
-    assert "scenePills" not in mini_html
-    # 切换模式时不应自动打断当前播放
-    mode_block = mini_html.split('document.querySelectorAll("#modeSeg button")', 1)[1].split("});", 2)[0]
-    assert "autoPlay: false" in mode_block
+    dist_html = Path(ROOT_DIR) / "static" / "dist" / "index.html"
+    assert dist_html.is_file()
+    assert "/static/dist/assets/" in dist_html.read_text(encoding="utf-8")
+
+    app_tsx = (Path(ROOT_DIR) / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert "preserveCurrent: keepCurrent" in app_tsx
+    assert 'action: "like" | "unlike" | "play" | "skip" | "dislike"' in app_tsx
+
+
+def test_sync_feedback_cookie_and_uid_fallback(db, config, tmp_path, monkeypatch):
+    config["data_source"]["mode"] = "ncm"
+    config["data_source"]["session_file"] = str(tmp_path / "session.json")
+    adapter = NCMAdapter(db, config)
+    calls = []
+
+    def fake_request(path: str, params=None):
+        calls.append((path, params))
+        return {"code": 200}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+
+    # UID 模式不调用远端写接口，安全降级
+    adapter.user = {"user_id": "123", "nickname": "UIDUser", "auth_mode": "uid"}
+    ok_uid, msg_uid = adapter.sync_feedback("1001", "like")
+    assert ok_uid is False and "Cookie" in msg_uid and not calls
+
+    # Cookie 模式同步红心、取消红心与不再推荐
+    adapter.user = {"user_id": "123", "nickname": "CookieUser", "auth_mode": "cookie"}
+    adapter.http.cookies.set("MUSIC_U", "valid_cookie")
+    assert adapter.sync_feedback("1001", "like")[0] is True
+    assert adapter.sync_feedback("1001", "unlike")[0] is True
+    assert adapter.sync_feedback("1002", "dislike")[0] is True
+    assert calls == [
+        ("/song/like", {"id": "1001", "like": "true"}),
+        ("/song/like", {"id": "1001", "like": "false"}),
+        ("/fm_trash", {"id": "1002"}),
+    ]

@@ -24,6 +24,8 @@ from desktop import winutil
 
 log = logging.getLogger("desktop")
 
+COMPACT_WIDTH = 360
+COMPACT_HEIGHT = 176
 HOTKEYS = {
     "Ctrl+Alt+M": "toggle_window",
     "Ctrl+Alt+P": "toggle",
@@ -77,7 +79,11 @@ class Bridge:
         return self._app.on_top
 
     def open_dashboard(self) -> None:
-        self._app.open_dashboard()
+        self._app.show_window()
+        self._app.eval_js("window.ncmRadio && window.ncmRadio.openSettings && window.ncmRadio.openSettings()")
+
+    def set_window_height(self, height: int) -> None:
+        self._app.set_window_height(height)
 
     def hide_window(self) -> None:
         self._app.hide_window()
@@ -150,9 +156,10 @@ class DesktopApp:
         s = self.settings
         self.window = webview.create_window(
             APP_TITLE, f"{self.server.url}/mini", js_api=Bridge(self),
-            width=int(s.get("width") or 456), height=int(s.get("height") or 780),
-            x=s.get("x"), y=s.get("y"), min_size=(380, 560),
-            on_top=self.on_top, hidden=self.start_hidden, background_color="#0e0e13",
+            width=COMPACT_WIDTH, height=COMPACT_HEIGHT,
+            x=s.get("x"), y=s.get("y"), min_size=(320, 156),
+            frameless=True, easy_drag=False, resizable=False, shadow=True,
+            on_top=self.on_top, hidden=self.start_hidden, background_color="#12131a",
         )
         self.window.events.closing += self._on_closing
         self.window.events.loaded += lambda: self.page_ready.set()
@@ -197,6 +204,14 @@ class DesktopApp:
 
     def _on_gui_started(self) -> None:
         from desktop.tray import Tray
+
+        try:
+            native = getattr(self.window, "native", None)
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                winutil.style_frameless_window(handle.ToInt32())
+        except Exception:
+            log.debug("应用 DWM 圆角/亚克力失败", exc_info=True)
 
         self.tray = Tray(self)
         self.tray.start()
@@ -283,23 +298,18 @@ class DesktopApp:
         if self.tray:
             self.tray.refresh()
 
-    def open_dashboard(self) -> None:
-        import webview
-
-        if self.dashboard is not None:
-            self.dashboard.show()
-            self.dashboard.restore()
+    def set_window_height(self, height: int) -> None:
+        if not self.window:
             return
-        self.dashboard = webview.create_window(
-            f"{APP_TITLE} · 完整面板", f"{self.server.url}/", width=1280, height=860,
-            min_size=(900, 600), background_color="#0e0e13",
-        )
+        clamped = max(156, min(620, int(height)))
+        try:
+            self.window.resize(COMPACT_WIDTH, clamped)
+        except Exception:
+            log.debug("调整窗口高度失败", exc_info=True)
 
-        def on_closed() -> None:
-            self.dashboard = None
-            self.eval_js("window.ncmRadio && window.ncmRadio.refreshStatus()")
-
-        self.dashboard.events.closed += on_closed
+    def open_dashboard(self) -> None:
+        self.show_window()
+        self.eval_js("window.ncmRadio && window.ncmRadio.openSettings && window.ncmRadio.openSettings()")
 
     def on_now_playing(self, title: str, artist: str) -> None:
         if self.tray:
@@ -333,7 +343,7 @@ class DesktopApp:
         w = self.window
         try:
             if w and w.width and w.height and w.x > -10000:  # 最小化时坐标为 -32000
-                self.settings.update(x=w.x, y=w.y, width=w.width, height=w.height)
+                self.settings.update(ui_version=2, x=w.x, y=w.y, width=COMPACT_WIDTH, height=COMPACT_HEIGHT)
         except Exception:
             pass
 

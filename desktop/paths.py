@@ -30,10 +30,11 @@ def log_dir() -> Path:
 
 
 SETTINGS_DEFAULTS: dict[str, Any] = {
+    "ui_version": 2,
     "x": None,
     "y": None,
-    "width": 456,
-    "height": 780,
+    "width": 360,
+    "height": 176,
     "on_top": False,
     "hotkeys": True,
     "close_to_tray": True,
@@ -52,6 +53,10 @@ class Settings:
             loaded = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 self.data.update(loaded)
+                if int(loaded.get("ui_version") or 1) < 2:
+                    self.data["ui_version"] = 2
+                    self.data["width"] = SETTINGS_DEFAULTS["width"]
+                    self.data["height"] = SETTINGS_DEFAULTS["height"]
         except (OSError, ValueError):
             pass
 

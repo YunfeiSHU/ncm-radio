@@ -387,7 +387,7 @@ def recommend_collected(
     recommender: RecommenderDep,
     config: ConfigDep,
     limit: int = Query(10, ge=1, le=50),
-    mode: str = Query("rediscover", pattern="^(rediscover|comfort)$"),
+    mode: str = Query("heard", pattern="^(heard|rediscover|comfort)$"),
 ) -> list[RecommendedSong]:
     songs = recommender.recommend_collected(limit=limit, mode=mode)
     return _fill_missing_covers(request, songs, config)
@@ -409,8 +409,10 @@ def recommend_discovery(
 @router.post("/feedback", response_model=FeedbackResult)
 def submit_feedback(
     payload: FeedbackRequest,
+    request: Request,
     db: DbDep,
     profiler: ProfilerDep,
+    config: ConfigDep,
 ) -> FeedbackResult:
     song = db.get_song(payload.song_id)
     if not song:
@@ -432,7 +434,10 @@ def submit_feedback(
                 )
             ]
         )
-        message = "已加入「我喜欢的音乐」，画像已更新"
+        message = "已加入喜欢"
+    elif payload.action == "unlike":
+        db.set_favorite(payload.song_id, False)
+        message = "已取消喜欢"
     elif payload.action == "play":
         db.increment_play_count(payload.song_id)
         message = "已记录播放"
@@ -441,13 +446,30 @@ def submit_feedback(
     elif payload.action == "skip":
         message = "已跳过"
 
-    if payload.action in {"like", "dislike"}:
+    if payload.action in {"like", "unlike", "dislike"}:
         try:
             profiler.build_profile()
         except Exception:  # pragma: no cover - 画像失败不影响反馈落库
             pass
 
-    return FeedbackResult(ok=True, song_id=payload.song_id, action=payload.action, message=message)
+    ncm_synced = False
+    ncm_message = ""
+    mode = str((config.get("data_source") or {}).get("mode", "")).lower()
+    if payload.action in {"like", "unlike", "dislike"} and mode == "ncm":
+        ncm_synced, ncm_message = _ncm_adapter(request).sync_feedback(payload.song_id, payload.action)
+        if ncm_synced:
+            message = ncm_message
+        elif ncm_message:
+            message = f"{message}（{ncm_message}）"
+
+    return FeedbackResult(
+        ok=True,
+        song_id=payload.song_id,
+        action=payload.action,
+        message=message,
+        ncm_synced=ncm_synced,
+        ncm_message=ncm_message,
+    )
 
 
 def _validated_local_audio_path(song_id: str, db: Database, config: dict) -> Path:

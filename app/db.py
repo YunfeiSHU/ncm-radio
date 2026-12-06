@@ -328,6 +328,14 @@ class Database:
                 (max(0, int(delta)), song_id),
             )
 
+    def set_favorite(self, song_id: str, is_favorite: bool) -> None:
+        """显式更新收藏状态（用于红心喜欢与取消红心）。"""
+        with self._lock, self.connect() as conn:
+            conn.execute(
+                "UPDATE user_library SET is_favorite = ? WHERE song_id = ?",
+                (1 if is_favorite else 0, song_id),
+            )
+
     def update_last_recommended(self, song_ids: Sequence[str], at: str | None = None) -> int:
         if not song_ids:
             return 0

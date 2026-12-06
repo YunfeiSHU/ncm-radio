@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.utils import now_iso
 
 TrackType = Literal["collected", "discovery"]
-FeedbackAction = Literal["like", "play", "skip", "dislike"]
+FeedbackAction = Literal["like", "unlike", "play", "skip", "dislike"]
 
 
 class Song(BaseModel):
@@ -83,6 +83,8 @@ class FeedbackResult(BaseModel):
     song_id: str
     action: FeedbackAction
     message: str = ""
+    ncm_synced: bool = False
+    ncm_message: str = ""
 
 
 class PlayLinks(BaseModel):
