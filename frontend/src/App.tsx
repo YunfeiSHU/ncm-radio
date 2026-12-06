@@ -354,8 +354,12 @@ export default function App() {
   // Desktop bridge init
   useEffect(() => {
     const initBridge = () => {
-      if (desktopApi()) {
+      const api = desktopApi();
+      if (api) {
         setIsDesktop(true);
+        api.set_window_height?.(
+          stateRef.current.settingsOpen ? SETTINGS_HEIGHT : COMPACT_HEIGHT
+        ).catch(() => {});
       }
     };
     window.addEventListener("pywebviewready", initBridge);

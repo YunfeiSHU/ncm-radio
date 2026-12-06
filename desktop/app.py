@@ -152,7 +152,7 @@ class DesktopApp:
         self.window = webview.create_window(
             APP_TITLE, f"{self.server.url}/mini", js_api=Bridge(self),
             width=COMPACT_WIDTH, height=COMPACT_HEIGHT,
-            x=s.get("x"), y=s.get("y"), min_size=(320, 156),
+            x=s.get("x"), y=s.get("y"), min_size=(COMPACT_WIDTH, COMPACT_HEIGHT),
             frameless=True, easy_drag=False, resizable=False, shadow=True,
             hidden=self.start_hidden, background_color="#12131a",
         )
@@ -205,8 +205,11 @@ class DesktopApp:
             handle = getattr(native, "Handle", None)
             if handle is not None:
                 winutil.style_frameless_window(handle.ToInt32())
+            # BrowserForm 先设 Size 再切 FormBorderStyle.None 会被减去边框尺寸，启动后用 SetWindowPos 恢复真实紧凑宽高
+            if self.window:
+                self.window.resize(COMPACT_WIDTH, COMPACT_HEIGHT)
         except Exception:
-            log.debug("应用 DWM 圆角/亚克力失败", exc_info=True)
+            log.debug("应用 DWM 圆角/亚克力或修正窗口尺寸失败", exc_info=True)
 
         self.tray = Tray(self)
         self.tray.start()
@@ -288,7 +291,7 @@ class DesktopApp:
     def set_window_height(self, height: int) -> None:
         if not self.window:
             return
-        clamped = max(156, min(620, int(height)))
+        clamped = max(COMPACT_HEIGHT, min(620, int(height)))
         try:
             self.window.resize(COMPACT_WIDTH, clamped)
         except Exception:
