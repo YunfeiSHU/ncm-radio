@@ -605,12 +605,16 @@
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 
+  const TRACK_LABELS = { comfort: "常听稳妥", rediscover: "遗忘老歌", discovery: "发现新歌" };
+
   const state = {
     track: "comfort",
     scene: "",
     scenes: {},
     queue: [],
     index: -1,
+    nowSong: null,
+    hasActiveTrack: false,
     playing: false,
     failStreak: 0,
     needsSetup: false,
@@ -711,7 +715,7 @@
   }
 
   function currentSong() {
-    return state.index >= 0 && state.index < state.queue.length ? state.queue[state.index] : null;
+    return state.nowSong;
   }
 
   function renderScenes() {
@@ -752,7 +756,9 @@
     $("#songTitle").textContent = song.name;
     $("#songArtist").textContent = `${artists}${album}`;
     $("#songReason").textContent = song.reason || "符合你的常听口味";
-    $("#trackBadge").textContent = song.track_type === "discovery" ? "发现新歌" : (state.track === "comfort" ? "常听稳妥" : "遗忘老歌");
+    $("#trackBadge").textContent = song.track_type === "discovery"
+      ? "发现新歌"
+      : (TRACK_LABELS[song._mode] || TRACK_LABELS[state.track] || "收藏曲库");
     if (song.duration_ms && !Number.isFinite(audio.duration)) {
       $("#durTime").textContent = fmtTime(song.duration_ms / 1000);
     }
@@ -775,18 +781,26 @@
     `).join("");
   }
 
-  async function loadQueue({ autoPlay = false } = {}) {
+  async function loadQueue({ autoPlay = false, preserveCurrent = false } = {}) {
+    const reqTrack = state.track;
     let url;
-    if (state.track === "discovery") {
+    if (reqTrack === "discovery") {
       url = `/api/recommend/discovery?limit=12&explore_rate=0.2`;
     } else {
-      url = `/api/recommend/collected?limit=12&mode=${encodeURIComponent(state.track)}`;
+      url = `/api/recommend/collected?limit=12&mode=${encodeURIComponent(reqTrack)}`;
     }
     if (state.scene) url += `&scene=${encodeURIComponent(state.scene)}`;
     try {
-      const songs = await request(url);
-      state.queue = songs || [];
+      const songs = (await request(url)) || [];
+      songs.forEach((s) => { s._mode = reqTrack; });
+      state.queue = songs;
+      if (preserveCurrent && state.nowSong) {
+        state.index = state.queue.findIndex((s) => s.song_id === state.nowSong.song_id);
+        renderQueue();
+        return;
+      }
       state.index = state.queue.length ? 0 : -1;
+      state.nowSong = state.index >= 0 ? state.queue[0] : null;
       renderNow();
       if (autoPlay && state.index >= 0) {
         await playAt(0);
@@ -817,6 +831,7 @@
       return;
     }
     state.index = idx;
+    state.nowSong = state.queue[idx] || null;
     const song = currentSong();
     seekBar.value = 0;
     seekBar.style.setProperty("--prog", "0%");
@@ -831,6 +846,7 @@
     audio.src = streamUrl;
     try {
       await audio.play();
+      state.hasActiveTrack = true;
       setPlayingVisual(true);
       state.failStreak = 0;
       $("#playBtn").textContent = "⏸ 暂停";
@@ -880,6 +896,7 @@
 
   audio.addEventListener("ended", () => { playNext(); });
   audio.addEventListener("play", () => {
+    state.hasActiveTrack = true;
     setPlayingVisual(true);
     $("#playBtn").textContent = "⏸ 暂停";
     $("#statusText").textContent = "正在播放";
@@ -915,7 +932,7 @@
       return;
     }
     if (!audio.src) {
-      await playAt(state.index);
+      await playAt(state.index >= 0 ? state.index : 0);
       return;
     }
     if (audio.paused) {
@@ -946,11 +963,14 @@
     if (!song) return;
     await sendFeedback(song, "dislike");
     toast(`已永久排除《${song.name}》`);
-    state.queue.splice(state.index, 1);
+    if (state.index >= 0 && state.index < state.queue.length) {
+      state.queue.splice(state.index, 1);
+    }
     if (state.queue.length === 0) {
       await loadQueue({ autoPlay: true });
     } else {
-      await playAt(Math.min(state.index, state.queue.length - 1));
+      const nextIdx = state.index >= 0 ? Math.min(state.index, state.queue.length - 1) : 0;
+      await playAt(nextIdx);
     }
   });
 
@@ -969,10 +989,15 @@
   });
 
   document.querySelectorAll("#modeSeg button").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      if (state.track === btn.dataset.track) return;
       state.track = btn.dataset.track;
       document.querySelectorAll("#modeSeg button").forEach((el) => el.classList.toggle("active", el === btn));
-      loadQueue({ autoPlay: true });
+      const keepCurrent = state.hasActiveTrack;
+      await loadQueue({ autoPlay: false, preserveCurrent: keepCurrent });
+      if (keepCurrent) {
+        toast(`已切换至「${TRACK_LABELS[state.track] || state.track}」，当前歌曲播完后生效`);
+      }
     });
   });
 
@@ -999,11 +1024,17 @@
     }
   });
 
-  function setScene(key) {
-    state.scene = key || "";
+  async function setScene(key) {
+    const next = key || "";
+    state.scene = next;
     renderScenes();
     desktopCall("report_scene", state.scene);
-    return loadQueue({ autoPlay: true });
+    const keepCurrent = state.hasActiveTrack;
+    await loadQueue({ autoPlay: false, preserveCurrent: keepCurrent });
+    if (keepCurrent) {
+      const label = next ? (state.scenes[next] || next) : "全部";
+      toast(`已切换风格「${label}」，当前歌曲播完后生效`);
+    }
   }
 
   // 桌面端桥接
@@ -1064,7 +1095,7 @@
       state.needsSetup = status.library_count === 0 || (status.mode === "ncm" && !(ncm && ncm.logged_in));
       $("#userSub").textContent = `${who}曲库 ${status.library_count} 首 · 候选 ${status.candidate_count} 首`;
       if (!state.queue.length && status.library_count > 0) {
-        await loadQueue({ autoPlay: false });
+        await loadQueue({ autoPlay: false, preserveCurrent: state.hasActiveTrack });
       } else {
         renderNow();
       }
