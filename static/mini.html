@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>网易云随心听 · 桌面电台</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      --bg: #0c0c11;
+      --bg-glow: rgba(236, 65, 65, 0.22);
+      --panel: #15151d;
+      --card: #1a1a24;
+      --card-2: #21212e;
+      --border: #292938;
+      --border-strong: #3d3d52;
+      --text: #f4f4f7;
+      --muted: #9c9caf;
+      --dim: #6e6e82;
+      --red: #ec4141;
+      --red-soft: rgba(236, 65, 65, 0.14);
+      --green: #42c58a;
+      --shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+      --track-bg: rgba(255, 255, 255, 0.1);
+      --reason-bg: rgba(255, 255, 255, 0.04);
+      --reason-text: #d6d6e2;
+      --toast-bg: #23232f;
+    }
+    [data-theme="light"] {
+      --bg: #f4f5f8;
+      --bg-glow: rgba(236, 65, 65, 0.12);
+      --panel: #ffffff;
+      --card: #ffffff;
+      --card-2: #f0f1f6;
+      --border: #e3e5ec;
+      --border-strong: #c8ccd8;
+      --text: #18181f;
+      --muted: #5d6070;
+      --dim: #8b8f9f;
+      --red: #e03434;
+      --red-soft: rgba(224, 52, 52, 0.1);
+      --shadow: 0 10px 26px rgba(24, 24, 40, 0.08);
+      --track-bg: rgba(24, 24, 40, 0.1);
+      --reason-bg: rgba(224, 52, 52, 0.05);
+      --reason-text: #383b4a;
+      --toast-bg: #1e1e28;
+    }
+
+    [hidden] { display: none !important; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      background:
+        radial-gradient(460px 240px at 18% -6%, var(--bg-glow), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      overflow: hidden;
+    }
+    button { font-family: inherit; cursor: pointer; }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+
+    .shell {
+      max-width: 460px;
+      height: 100vh;
+      margin: 0 auto;
+      padding: 14px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* 顶栏 */
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
+      display: grid; place-items: center;
+      background: linear-gradient(145deg, #ff5858, #c81f1f);
+      font-size: 15px; color: #fff;
+      box-shadow: 0 5px 14px rgba(236, 65, 65, 0.32);
+    }
+    .brand-text { min-width: 0; }
+    .brand h1 { margin: 0; font-size: 14.5px; line-height: 1.2; }
+    .brand .sub {
+      margin: 2px 0 0; font-size: 11px; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .head-links { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .link-btn {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 11.5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s;
+    }
+    .link-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .link-btn.on { background: var(--red-soft); border-color: rgba(236, 65, 65, 0.45); color: var(--red); }
+
+    /* 模式分段 + 场景横向条 */
+    .seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 4px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      flex-shrink: 0;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 6px 4px;
+      border-radius: 8px;
+      transition: all 0.15s;
+    }
+    .seg button:hover { color: var(--text); }
+    .seg button.active {
+      background: var(--red-soft);
+      color: var(--text);
+      font-weight: 600;
+    }
+    [data-theme="dark"] .seg button.active { color: #fff; }
+
+    .scenes {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      flex-shrink: 0;
+      scrollbar-width: none;
+    }
+    .scenes::-webkit-scrollbar { display: none; }
+    .pill {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 11.5px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .pill:hover { color: var(--text); border-color: var(--border-strong); }
+    .pill.active {
+      color: #fff;
+      border-color: transparent;
+      background: linear-gradient(135deg, #f35252, #d42b2b);
+    }
+
+    /* 主播控卡片 */
+    .now-card {
+      padding: 15px 15px 13px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: linear-gradient(165deg, rgba(236, 65, 65, 0.11), transparent 48%), var(--card);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .now-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      gap: 8px;
+    }
+    .tag-pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(236, 65, 65, 0.35);
+      color: var(--red);
+      background: var(--red-soft);
+      font-weight: 500;
+    }
+    .status-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .eq {
+      display: none;
+      align-items: flex-end;
+      gap: 2px;
+      height: 11px;
+    }
+    .eq.playing { display: inline-flex; }
+    .eq i {
+      display: block;
+      width: 2.5px;
+      background: var(--red);
+      border-radius: 2px;
+      animation: eqBounce 0.75s ease-in-out infinite alternate;
+    }
+    .eq i:nth-child(2) { animation-delay: 0.2s; }
+    .eq i:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes eqBounce {
+      from { height: 3px; }
+      to { height: 11px; }
+    }
+
+    .now-hero {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-width: 0;
+    }
+    .disc {
+      position: relative;
+      width: 74px;
+      height: 74px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      padding: 4px;
+      background:
+        radial-gradient(circle at 50% 50%, #1a1a22 0 46%, #0c0c10 47% 100%);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+      display: grid;
+      place-items: center;
+      animation: spin 18s linear infinite;
+      animation-play-state: paused;
+    }
+    .disc.playing { animation-play-state: running; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .disc-art {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #ec4141, #5a2248);
+      color: rgba(255, 255, 255, 0.92);
+      font-size: 22px;
+      position: relative;
+    }
+    .disc-art img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .disc::after {
+      content: "";
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.72);
+      box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.42);
+      z-index: 2;
+    }
+    .disc.fallback::after { display: none; }
+
+    .now-info { min-width: 0; flex: 1; }
+    .now-title {
+      margin: 0;
+      font-size: 17px;
+      line-height: 1.3;
+      font-weight: 700;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      user-select: text;
+    }
+    .now-artist {
+      margin: 4px 0 0;
+      font-size: 12.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      user-select: text;
+    }
+
+    .now-reason {
+      font-size: 11.8px;
+      line-height: 1.5;
+      color: var(--reason-text);
+      background: var(--reason-bg);
+      border-left: 2.5px solid var(--red);
+      padding: 6px 10px;
+      border-radius: 0 8px 8px 0;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      user-select: text;
+    }
+
+    /* 自研音频进度条与音量条 */
+    .player-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 2px;
+    }
+    .seek-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .time {
+      font-size: 11px;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+      min-width: 34px;
+    }
+    .time.end { text-align: right; }
+    .range {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 99px;
+      background: linear-gradient(90deg, var(--red) var(--prog, 0%), var(--track-bg) var(--prog, 0%));
+      outline: none;
+      cursor: pointer;
+    }
+    .range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #fff;
+      border: 2px solid var(--red);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      transition: transform 0.12s;
+    }
+    .range:hover::-webkit-slider-thumb { transform: scale(1.2); }
+
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1.65fr 1fr 1fr;
+      gap: 7px;
+      margin-top: 2px;
+    }
+    .ctrl {
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      font-size: 12.5px;
+      padding: 9px 6px;
+      border-radius: 10px;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .ctrl:hover { border-color: var(--border-strong); filter: brightness(1.06); }
+    .ctrl.primary {
+      background: linear-gradient(145deg, #ff4e4e, #d62626);
+      border-color: transparent;
+      color: #fff;
+      font-weight: 600;
+      box-shadow: 0 5px 14px rgba(236, 65, 65, 0.3);
+    }
+    .ctrl.liked { color: var(--red); border-color: rgba(236, 65, 65, 0.5); background: var(--red-soft); }
+
+    .sub-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding-top: 2px;
+    }
+    .sub-btn {
+      border: none;
+      background: none;
+      color: var(--muted);
+      font-size: 11.5px;
+      padding: 3px 2px;
+      white-space: nowrap;
+    }
+    .sub-btn:hover { color: var(--text); }
+    .vol-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      width: 96px;
+    }
+    .vol-btn {
+      border: none;
+      background: none;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 2px;
+      line-height: 1;
+    }
+    .vol-btn:hover { color: var(--text); }
+
+    /* 队列（固定弹性空间，内部滚动） */
+    .queue {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--panel);
+      padding: 10px 10px 8px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex: 1;
+    }
+    .queue.collapsed { flex: 0 0 auto; }
+    .queue.collapsed .queue-list { display: none; }
+    .queue-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      padding: 0 4px;
+      flex-shrink: 0;
+    }
+    .queue.collapsed .queue-head { margin-bottom: 0; }
+    .queue-right { display: inline-flex; align-items: center; gap: 8px; }
+    .q-toggle {
+      border: none;
+      background: none;
+      color: var(--dim);
+      font-size: 11px;
+      padding: 2px 4px;
+    }
+    .q-toggle:hover { color: var(--text); }
+    .queue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      overflow-y: auto;
+      min-height: 0;
+      padding-right: 2px;
+    }
+    .q-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 8px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      width: 100%;
+      flex-shrink: 0;
+    }
+    .q-item:hover { background: var(--card-2); }
+    .q-item.active { background: var(--red-soft); border-color: rgba(236, 65, 65, 0.35); }
+    .q-idx { font-size: 11px; color: var(--dim); width: 20px; text-align: center; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    .q-item.active .q-idx { color: var(--red); font-weight: 700; }
+    .q-meta { min-width: 0; flex: 1; }
+    .q-name {
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .q-artist {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .q-dur {
+      font-size: 10.5px;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 14px; transform: translate(-50%, 14px);
+      padding: 8px 14px; border-radius: 10px;
+      background: var(--toast-bg); border: 1px solid rgba(255, 255, 255, 0.14); color: #f4f4f7;
+      font-size: 12px; opacity: 0; pointer-events: none; transition: all 0.2s; z-index: 40;
+      max-width: calc(100vw - 24px);
+      text-align: center;
+      box-shadow: var(--shadow);
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+    .toast.error { border-color: rgba(236, 65, 65, 0.65); color: #ffb4b4; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <header class="head">
+    <div class="brand">
+      <div class="logo">♫</div>
+      <div class="brand-text">
+        <h1>网易云随心听</h1>
+        <p class="sub" id="userSub">正在读取你的听歌喜好…</p>
+      </div>
+    </div>
+    <div class="head-links">
+      <button class="link-btn" id="themeBtn" title="切换深色/浅色主题">☀</button>
+      <button class="link-btn" id="pinBtn" title="窗口置顶" hidden>📌</button>
+      <button class="link-btn" id="trayBtn" title="隐藏到托盘（Ctrl+Alt+M 呼出）" hidden>—</button>
+      <a class="link-btn" id="dashLink" href="/">完整面板</a>
+    </div>
+  </header>
+
+  <div class="seg" id="modeSeg">
+    <button data-track="comfort" class="active">常听稳妥</button>
+    <button data-track="rediscover">遗忘老歌</button>
+    <button data-track="discovery">发现新歌</button>
+  </div>
+
+  <div class="scenes" id="scenePills"></div>
+
+  <section class="now-card">
+    <div class="now-top">
+      <span class="tag-pill" id="trackBadge">按喜好选歌</span>
+      <span class="status-wrap">
+        <span class="eq" id="eqBars"><i></i><i></i><i></i></span>
+        <span id="statusText">点击播放立即出声</span>
+      </span>
+    </div>
+
+    <div class="now-hero">
+      <div class="disc" id="discEl">
+        <div class="disc-art" id="discArt">♫</div>
+      </div>
+      <div class="now-info">
+        <h2 class="now-title" id="songTitle">准备就绪</h2>
+        <p class="now-artist" id="songArtist">点击下方「▶ 立即播歌」按你的喜好自动选歌</p>
+      </div>
+    </div>
+
+    <div class="now-reason" id="songReason">基于你同步的网易云歌单、常听歌手与听歌排行智能选曲</div>
+
+    <audio id="audioEl" preload="none" hidden></audio>
+    <div class="player-bar">
+      <div class="seek-row">
+        <span class="time" id="curTime">0:00</span>
+        <input type="range" class="range" id="seekBar" min="0" max="1000" value="0" aria-label="播放进度">
+        <span class="time end" id="durTime">0:00</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="ctrl" id="likeBtn" title="喜欢这首 (L)">♥ 喜欢</button>
+      <button class="ctrl primary" id="playBtn" title="播放 / 暂停 (Space)">▶ 立即播歌</button>
+      <button class="ctrl" id="nextBtn" title="切下一首 (N)">⏭ 下一首</button>
+      <button class="ctrl" id="dislikeBtn" title="不再推荐">✕ 跳过</button>
+    </div>
+
+    <div class="sub-actions">
+      <div class="vol-wrap">
+        <button class="vol-btn" id="volBtn" title="静音 / 恢复">🔊</button>
+        <input type="range" class="range" id="volBar" min="0" max="100" value="85" aria-label="音量">
+      </div>
+      <button class="sub-btn" id="reloadQueueBtn">↻ 换一批</button>
+    </div>
+  </section>
+
+  <section class="queue" id="queueBox">
+    <div class="queue-head">
+      <span>接下来为你播放</span>
+      <span class="queue-right">
+        <span id="queueCount">0 首</span>
+        <button class="q-toggle" id="queueToggleBtn">收起</button>
+      </span>
+    </div>
+    <div class="queue-list" id="queueList"></div>
+  </section>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (sel) => document.querySelector(sel);
+  const audio = $("#audioEl");
+  const toastEl = $("#toast");
+  const seekBar = $("#seekBar");
+  const volBar = $("#volBar");
+
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+
+  const state = {
+    track: "comfort",
+    scene: "",
+    scenes: {},
+    queue: [],
+    index: -1,
+    playing: false,
+    failStreak: 0,
+    needsSetup: false,
+    seeking: false,
+  };
+
+  // 主题
+  const THEME_KEY = "ncmradio_theme";
+  function applyTheme(theme) {
+    const t = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", t);
+    $("#themeBtn").textContent = t === "light" ? "🌙" : "☀";
+    localStorage.setItem(THEME_KEY, t);
+  }
+  applyTheme(localStorage.getItem(THEME_KEY) || "dark");
+  $("#themeBtn").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "light" ? "dark" : "light");
+  });
+
+  // 音量
+  const VOL_KEY = "ncmradio_vol";
+  function setVolumeUI(val) {
+    const pct = Math.max(0, Math.min(100, Number(val)));
+    audio.volume = pct / 100;
+    volBar.value = pct;
+    volBar.style.setProperty("--prog", `${pct}%`);
+    $("#volBtn").textContent = audio.muted || pct === 0 ? "🔇" : (pct < 45 ? "🔉" : "🔊");
+  }
+  setVolumeUI(localStorage.getItem(VOL_KEY) ?? 85);
+  volBar.addEventListener("input", () => {
+    audio.muted = false;
+    setVolumeUI(volBar.value);
+    localStorage.setItem(VOL_KEY, String(volBar.value));
+  });
+  $("#volBtn").addEventListener("click", () => {
+    audio.muted = !audio.muted;
+    setVolumeUI(volBar.value);
+  });
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function coverTint(text) {
+    let h = 0;
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) % 360;
+    return `linear-gradient(135deg, hsl(${h}, 68%, 48%), hsl(${(h + 42) % 360}, 62%, 24%))`;
+  }
+
+  function coverSrc(song) {
+    if (!song) return "";
+    if (song.song_id && /^\d+$/.test(String(song.song_id))) {
+      return `/api/ncm/cover/${encodeURIComponent(song.song_id)}`;
+    }
+    return song.cover_url || "";
+  }
+
+  function renderCover(song) {
+    const disc = $("#discEl");
+    const art = $("#discArt");
+    const src = coverSrc(song);
+    art.style.background = coverTint((song && song.name) || "NCM");
+    if (src) {
+      disc.classList.remove("fallback");
+      art.innerHTML = `<img src="${esc(src)}" alt="">`;
+      const img = art.querySelector("img");
+      img.addEventListener("error", () => {
+        disc.classList.add("fallback");
+        art.innerHTML = "♫";
+      }, { once: true });
+    } else {
+      disc.classList.add("fallback");
+      art.textContent = "♫";
+    }
+  }
+
+  let toastTimer = null;
+  function toast(msg, isError = false) {
+    toastEl.textContent = msg;
+    toastEl.className = `toast show${isError ? " error" : ""}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.className = "toast"; }, 2600);
+  }
+
+  async function request(path, options = {}) {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+    if (!res.ok) {
+      let detail = `${res.status}`;
+      try { const d = await res.json(); detail = d.detail || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    return res.json();
+  }
+
+  function currentSong() {
+    return state.index >= 0 && state.index < state.queue.length ? state.queue[state.index] : null;
+  }
+
+  function renderScenes() {
+    const entries = [["", "全部"], ...Object.entries(state.scenes || {})];
+    $("#scenePills").innerHTML = entries.map(([key, label]) => `
+      <button class="pill${state.scene === key ? " active" : ""}" data-scene="${esc(key)}">${esc(label)}</button>
+    `).join("");
+  }
+
+  function setPlayingVisual(isPlaying) {
+    state.playing = isPlaying;
+    $("#discEl").classList.toggle("playing", isPlaying);
+    $("#eqBars").classList.toggle("playing", isPlaying);
+  }
+
+  function renderNow() {
+    const song = currentSong();
+    const likeBtn = $("#likeBtn");
+    const liked = Boolean(song && song.is_favorite);
+    likeBtn.classList.toggle("liked", liked);
+    likeBtn.textContent = liked ? "♥ 已喜欢" : "♥ 喜欢";
+    if (!song) {
+      renderCover(null);
+      $("#songTitle").textContent = "暂无可播歌曲";
+      $("#songArtist").textContent = state.needsSetup ? "尚未绑定账号或同步曲库，点下方「打开设置向导」" : "请先在完整面板绑定并同步网易云歌单";
+      $("#songReason").textContent = "支持网易云主页链接 / Cookie 或本地下载目录，同步后即可一键出声";
+      $("#playBtn").textContent = state.needsSetup ? "⚙ 打开设置向导" : "▶ 立即播歌";
+      $("#curTime").textContent = "0:00";
+      $("#durTime").textContent = "0:00";
+      seekBar.value = 0;
+      seekBar.style.setProperty("--prog", "0%");
+      renderQueue();
+      return;
+    }
+    renderCover(song);
+    const artists = (song.artist_names || []).join(" / ") || "未知歌手";
+    const album = song.album_name ? ` · ${song.album_name}` : "";
+    $("#songTitle").textContent = song.name;
+    $("#songArtist").textContent = `${artists}${album}`;
+    $("#songReason").textContent = song.reason || "符合你的常听口味";
+    $("#trackBadge").textContent = song.track_type === "discovery" ? "发现新歌" : (state.track === "comfort" ? "常听稳妥" : "遗忘老歌");
+    if (song.duration_ms && !Number.isFinite(audio.duration)) {
+      $("#durTime").textContent = fmtTime(song.duration_ms / 1000);
+    }
+    document.title = `${song.name} - ${artists} · 网易云随心听`;
+    desktopCall("report_now_playing", song.name, artists);
+    renderQueue();
+  }
+
+  function renderQueue() {
+    $("#queueCount").textContent = `${state.queue.length} 首`;
+    $("#queueList").innerHTML = state.queue.slice(0, 12).map((song, idx) => `
+      <button class="q-item${idx === state.index ? " active" : ""}" data-idx="${idx}">
+        <span class="q-idx">${idx === state.index ? "▶" : String(idx + 1).padStart(2, "0")}</span>
+        <div class="q-meta">
+          <div class="q-name">${esc(song.name)}</div>
+          <div class="q-artist">${esc((song.artist_names || []).join(" / ") || "未知歌手")}</div>
+        </div>
+        <span class="q-dur">${song.duration_ms ? fmtTime(song.duration_ms / 1000) : ""}</span>
+      </button>
+    `).join("");
+  }
+
+  async function loadQueue({ autoPlay = false } = {}) {
+    let url;
+    if (state.track === "discovery") {
+      url = `/api/recommend/discovery?limit=12&explore_rate=0.2`;
+    } else {
+      url = `/api/recommend/collected?limit=12&mode=${encodeURIComponent(state.track)}`;
+    }
+    if (state.scene) url += `&scene=${encodeURIComponent(state.scene)}`;
+    try {
+      const songs = await request(url);
+      state.queue = songs || [];
+      state.index = state.queue.length ? 0 : -1;
+      renderNow();
+      if (autoPlay && state.index >= 0) {
+        await playAt(0);
+      }
+    } catch (err) {
+      toast(`加载推荐失败：${err.message}`, true);
+    }
+  }
+
+  async function sendFeedback(song, action) {
+    if (!song) return;
+    try {
+      await request("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          song_id: song.song_id,
+          track_type: song.track_type,
+          action,
+          scene: state.scene || null,
+        }),
+      });
+    } catch (_) {}
+  }
+
+  async function playAt(idx) {
+    if (idx < 0 || idx >= state.queue.length) {
+      await loadQueue({ autoPlay: true });
+      return;
+    }
+    state.index = idx;
+    const song = currentSong();
+    seekBar.value = 0;
+    seekBar.style.setProperty("--prog", "0%");
+    $("#curTime").textContent = "0:00";
+    renderNow();
+    $("#statusText").textContent = "正在加载音频…";
+
+    const streamUrl = (song.local_path || song.source === "local_file")
+      ? `/api/local/audio/${encodeURIComponent(song.song_id)}`
+      : `/api/ncm/stream/${encodeURIComponent(song.song_id)}`;
+
+    audio.src = streamUrl;
+    try {
+      await audio.play();
+      setPlayingVisual(true);
+      state.failStreak = 0;
+      $("#playBtn").textContent = "⏸ 暂停";
+      $("#statusText").textContent = "正在播放";
+      sendFeedback(song, "play");
+    } catch (err) {
+      setPlayingVisual(false);
+      $("#playBtn").textContent = "▶ 立即播歌";
+      $("#statusText").textContent = "点击播放按钮开始";
+    }
+  }
+
+  async function playNext() {
+    if (state.index + 1 < state.queue.length) {
+      await playAt(state.index + 1);
+    } else {
+      toast("本批听完啦，正在为你换一批…");
+      await loadQueue({ autoPlay: true });
+    }
+  }
+
+  audio.addEventListener("timeupdate", () => {
+    if (state.seeking) return;
+    const total = audio.duration || ((currentSong() && currentSong().duration_ms) || 0) / 1000;
+    $("#curTime").textContent = fmtTime(audio.currentTime);
+    if (total > 0) {
+      $("#durTime").textContent = fmtTime(total);
+      const ratio = Math.min(1, Math.max(0, audio.currentTime / total));
+      seekBar.value = Math.round(ratio * 1000);
+      seekBar.style.setProperty("--prog", `${(ratio * 100).toFixed(2)}%`);
+    }
+  });
+  seekBar.addEventListener("input", () => {
+    state.seeking = true;
+    const total = audio.duration || ((currentSong() && currentSong().duration_ms) || 0) / 1000;
+    const pct = Number(seekBar.value) / 10;
+    seekBar.style.setProperty("--prog", `${pct}%`);
+    if (total > 0) $("#curTime").textContent = fmtTime((pct / 100) * total);
+  });
+  seekBar.addEventListener("change", () => {
+    const total = audio.duration;
+    if (Number.isFinite(total) && total > 0) {
+      audio.currentTime = (Number(seekBar.value) / 1000) * total;
+    }
+    state.seeking = false;
+  });
+
+  audio.addEventListener("ended", () => { playNext(); });
+  audio.addEventListener("play", () => {
+    setPlayingVisual(true);
+    $("#playBtn").textContent = "⏸ 暂停";
+    $("#statusText").textContent = "正在播放";
+  });
+  audio.addEventListener("pause", () => {
+    setPlayingVisual(false);
+    $("#playBtn").textContent = "▶ 继续播放";
+    $("#statusText").textContent = "已暂停";
+  });
+  audio.addEventListener("error", () => {
+    const song = currentSong();
+    if (!song) return;
+    setPlayingVisual(false);
+    state.failStreak += 1;
+    if (state.failStreak <= 3) {
+      toast(`《${song.name}》受版权或接口限制，自动切下一首`, true);
+      setTimeout(() => playNext(), 600);
+    } else {
+      $("#statusText").textContent = "音频加载失败，请检查网络连接";
+      toast("连续多首无法获取音频流，请检查网络或切换歌曲", true);
+    }
+  });
+
+  $("#playBtn").addEventListener("click", async () => {
+    if (!currentSong()) {
+      if (state.needsSetup) {
+        const api = desktopApi();
+        if (api) api.open_dashboard();
+        else location.href = "/";
+        return;
+      }
+      await loadQueue({ autoPlay: true });
+      return;
+    }
+    if (!audio.src) {
+      await playAt(state.index);
+      return;
+    }
+    if (audio.paused) {
+      audio.play().catch(() => playAt(state.index));
+    } else {
+      audio.pause();
+    }
+  });
+
+  $("#nextBtn").addEventListener("click", async () => {
+    const song = currentSong();
+    if (song) sendFeedback(song, "skip");
+    await playNext();
+  });
+
+  $("#likeBtn").addEventListener("click", async () => {
+    const song = currentSong();
+    if (!song) return;
+    await sendFeedback(song, "like");
+    song.is_favorite = true;
+    $("#likeBtn").classList.add("liked");
+    $("#likeBtn").textContent = "♥ 已喜欢";
+    toast(`已喜欢《${song.name}》，画像权重已提升`);
+  });
+
+  $("#dislikeBtn").addEventListener("click", async () => {
+    const song = currentSong();
+    if (!song) return;
+    await sendFeedback(song, "dislike");
+    toast(`已永久排除《${song.name}》`);
+    state.queue.splice(state.index, 1);
+    if (state.queue.length === 0) {
+      await loadQueue({ autoPlay: true });
+    } else {
+      await playAt(Math.min(state.index, state.queue.length - 1));
+    }
+  });
+
+  $("#reloadQueueBtn").addEventListener("click", () => loadQueue({ autoPlay: true }));
+
+  $("#queueToggleBtn").addEventListener("click", () => {
+    const box = $("#queueBox");
+    const collapsed = box.classList.toggle("collapsed");
+    $("#queueToggleBtn").textContent = collapsed ? "展开" : "收起";
+  });
+
+  $("#queueList").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-idx]");
+    if (!btn) return;
+    playAt(Number(btn.dataset.idx));
+  });
+
+  document.querySelectorAll("#modeSeg button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.track = btn.dataset.track;
+      document.querySelectorAll("#modeSeg button").forEach((el) => el.classList.toggle("active", el === btn));
+      loadQueue({ autoPlay: true });
+    });
+  });
+
+  $("#scenePills").addEventListener("click", (e) => {
+    const pill = e.target.closest("[data-scene]");
+    if (!pill) return;
+    setScene(pill.dataset.scene);
+  });
+
+  // 窗内快捷操作
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      $("#playBtn").click();
+    } else if (e.code === "ArrowRight" && audio.src && Number.isFinite(audio.duration)) {
+      audio.currentTime = Math.min(audio.duration, audio.currentTime + 5);
+    } else if (e.code === "ArrowLeft" && audio.src) {
+      audio.currentTime = Math.max(0, audio.currentTime - 5);
+    } else if (e.key === "n" || e.key === "N") {
+      $("#nextBtn").click();
+    } else if (e.key === "l" || e.key === "L") {
+      $("#likeBtn").click();
+    }
+  });
+
+  function setScene(key) {
+    state.scene = key || "";
+    renderScenes();
+    desktopCall("report_scene", state.scene);
+    return loadQueue({ autoPlay: true });
+  }
+
+  // 桌面端桥接
+  function desktopApi() {
+    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  }
+  function desktopCall(method, ...args) {
+    const api = desktopApi();
+    if (api && typeof api[method] === "function") {
+      return api[method](...args).catch(() => null);
+    }
+    return Promise.resolve(null);
+  }
+
+  async function initDesktop() {
+    const api = desktopApi();
+    if (!api) return;
+    const st = await api.get_state().catch(() => null);
+    const pin = $("#pinBtn");
+    pin.hidden = false;
+    $("#trayBtn").hidden = false;
+    pin.classList.toggle("on", !!(st && st.on_top));
+    pin.addEventListener("click", async () => {
+      const on = await api.toggle_on_top();
+      pin.classList.toggle("on", !!on);
+      toast(on ? "窗口已置顶" : "已取消置顶");
+    });
+    $("#trayBtn").addEventListener("click", () => api.hide_window());
+    $("#dashLink").addEventListener("click", (e) => {
+      e.preventDefault();
+      api.open_dashboard();
+    });
+    if (st && st.hotkeys && st.hotkeys.length) {
+      $("#statusText").title = `全局快捷键：${st.hotkeys.join("  ")}`;
+    }
+  }
+  window.addEventListener("pywebviewready", initDesktop);
+  if (desktopApi()) initDesktop();
+
+  window.ncmRadio = {
+    togglePlay: () => $("#playBtn").click(),
+    next: () => $("#nextBtn").click(),
+    like: () => $("#likeBtn").click(),
+    reload: () => loadQueue({ autoPlay: true }),
+    setScene: (key) => setScene(key),
+    refreshStatus: () => refreshStatus(),
+  };
+
+  async function refreshStatus() {
+    try {
+      const [status, ncm] = await Promise.all([
+        request("/api/status"),
+        request("/api/ncm/status").catch(() => null),
+      ]);
+      state.scenes = status.scenes || {};
+      renderScenes();
+      const who = ncm && ncm.logged_in ? `${ncm.nickname} · ` : "";
+      state.needsSetup = status.library_count === 0 || (status.mode === "ncm" && !(ncm && ncm.logged_in));
+      $("#userSub").textContent = `${who}曲库 ${status.library_count} 首 · 候选 ${status.candidate_count} 首`;
+      if (!state.queue.length && status.library_count > 0) {
+        await loadQueue({ autoPlay: false });
+      } else {
+        renderNow();
+      }
+    } catch (err) {
+      $("#userSub").textContent = "后端连接异常";
+    }
+  }
+
+  async function init() {
+    await refreshStatus();
+    await loadQueue({ autoPlay: false });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

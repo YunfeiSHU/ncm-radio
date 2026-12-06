@@ -1,0 +1,56 @@
+# 本地网易云音乐双轨推荐工具 · 运行配置
+
+server:
+  host: "127.0.0.1"
+  port: 8000
+  auto_open_browser: true
+
+database:
+  path: "data/music_rec.db"
+
+# 数据源模式：
+#   ncm       —— 接入真实网易云账号（默认纯 Python 直连，免 Node；支持桌面端主页链接/UID 或 Cookie）
+#   local_dir —— 免登录扫描网易云桌面端本地下载目录（MP3/FLAC/M4A 等）
+#   mock      —— 使用内置模拟数据，适合离线体验与算法调试
+data_source:
+  mode: "ncm"
+  ncm_transport: "direct"                 # direct（内置纯 Python 直连，免 Node）/ http（外部 NeteaseCloudMusicApi）
+  ncm_api_base: "http://localhost:3000"   # 仅 ncm_transport=http 时使用
+  request_timeout: 10                     # 单次 HTTP 请求超时（秒）
+  min_interval: 0.3                       # 请求间隔下限（秒，防风控）
+  max_interval: 0.8                       # 请求间隔上限（秒）
+  retries: 2                              # 失败重试次数
+  session_file: "data/session.json"       # 登录 Cookie / UID 持久化文件（请勿提交到 git）
+  local_music_dir: "C:/CloudMusic"        # 网易云桌面端下载目录（local_dir 模式或本地播放用）
+
+recommend:
+  default_limit: 10
+  max_per_artist: 2            # 单次推荐中同一歌手最多出现的歌曲数
+  rediscover_min_age_days: 60  # “遗忘老歌”最少收藏天数
+  recent_recommend_hours: 24   # 已收藏歌曲在该时间窗口内不重复推荐
+  explore_rate: 0.2            # 默认探索度（0=保守，1=惊喜）
+  weights:                     # 未收藏新歌打分权重（对应 S_artist / S_tag / S_decade / S_pop / ε）
+    artist: 0.40
+    tag: 0.30
+    decade: 0.10
+    popularity: 0.10
+    explore: 0.10
+
+# 场景 -> 标签 / 时长偏好。用于“深夜 / 专注 / 通勤 / 动感 / 全部”筛选。
+scenes:
+  night:
+    label: "深夜"
+    tags: ["深夜", "抒情", "民谣", "爵士", "纯音乐", "R&B", "日语"]
+    prefer_quiet: true
+  focus:
+    label: "专注"
+    tags: ["纯音乐", "轻音乐", "电子", "专注", "器乐"]
+    prefer_quiet: true
+  commute:
+    label: "通勤"
+    tags: ["流行", "华语", "摇滚", "说唱", "通勤", "英语"]
+    prefer_quiet: false
+  workout:
+    label: "动感"
+    tags: ["电子", "摇滚", "说唱", "动感", "运动"]
+    prefer_quiet: false

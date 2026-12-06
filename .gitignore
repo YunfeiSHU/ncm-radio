@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.log
+.pytest_cache/
+.venv/
+venv/
+.deps/
+.tmp/
+data/
+.env
+build/
+dist/
+packaging/app.ico
