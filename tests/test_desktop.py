@@ -104,3 +104,24 @@ def test_job_object_kills_children():
     job.close()
     proc.wait(timeout=5)
     assert time.monotonic() - t0 < 5.0
+
+
+def test_setup_logging_tolerates_permission_error(monkeypatch, tmp_path):
+    import logging
+    from desktop import app as desktop_app
+
+    monkeypatch.setattr(desktop_app, "log_dir", lambda: tmp_path)
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(desktop_app, "RotatingFileHandler", deny)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        desktop_app.setup_logging(debug=False)
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()

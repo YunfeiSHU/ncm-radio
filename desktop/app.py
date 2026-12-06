@@ -35,13 +35,19 @@ JS_ACTIONS = {"toggle": "togglePlay()", "next": "next()", "like": "like()", "rel
 
 
 def setup_logging(debug: bool) -> None:
-    handler = RotatingFileHandler(log_dir() / "desktop.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.setLevel(logging.DEBUG if debug else logging.INFO)
-    root.addHandler(handler)
+    try:
+        handler = RotatingFileHandler(log_dir() / "desktop.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(handler)
+    except OSError:
+        root.addHandler(logging.NullHandler())
     if sys.stdout is None or sys.stderr is None:  # pythonw / 打包后无控制台
-        stream = open(log_dir() / "console.log", "a", encoding="utf-8", buffering=1)
+        try:
+            stream = open(log_dir() / "console.log", "a", encoding="utf-8", buffering=1)
+        except OSError:
+            stream = open(os.devnull, "w", encoding="utf-8")
         sys.stdout = sys.stdout or stream
         sys.stderr = sys.stderr or stream
     elif debug:
@@ -115,8 +121,8 @@ class DesktopApp:
     def run(self) -> int:
         pending = [normalize_message(a) for a in self.argv if a.lower().startswith(f"{URL_SCHEME}:")]
         if self.instance.forward(pending[0] if pending else "show"):
-            log.info("已有实例在运行，已转发命令后退出")
             return 0
+        setup_logging(self.debug)
         self.instance.acquire(self.handle_message)
         winutil.set_app_user_model_id(f"{APP_NAME}.Desktop")
         self._register_shell_integration()
@@ -444,10 +450,11 @@ class DesktopApp:
 
 def main() -> int:
     argv = sys.argv[1:]
-    setup_logging("--debug" in argv)
     try:
         return DesktopApp(argv).run()
     except Exception:
+        if not logging.getLogger().handlers:
+            setup_logging("--debug" in argv)
         log.exception("桌面端启动失败")
         try:
             import ctypes
