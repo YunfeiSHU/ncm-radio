@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **极简桌面体验**：基于 `pywebview`（无边框 `frameless=True` + Win11 DWM 原生圆角/亚克力）+ **React / Tailwind CSS / Framer Motion** 前端与内嵌 `FastAPI`，默认仅 `360 × 176 px`，支持自由拖拽、置顶、折叠设置抽屉、关闭最小化到托盘、开机自启（`--minimized`）与 `ncmradio://` 协议唤醒。
+- **极简桌面体验**：基于 `pywebview`（无边框 `frameless=True` + Win11 DWM 原生圆角/亚克力）+ **React / Tailwind CSS / Framer Motion** 前端与内嵌 `FastAPI`，默认仅 `360 × 176 px`，支持自由拖拽、折叠设置抽屉、关闭最小化到托盘、开机自启（`--minimized`）与 `ncmradio://` 协议唤醒。
 - **全局快捷键**：`Ctrl+Alt+M` 显示/隐藏窗口、`Ctrl+Alt+P` 播放/暂停、`Ctrl+Alt+Right` 下一首、`Ctrl+Alt+L` 红心喜欢当前歌曲（无需管理员权限）。
 - **纯 Python 直连网易云**：内置 `weapi` / `eapi` 加密客户端直接请求 `music.163.com`，支持 Cookie 导入（DPAPI 加密落盘）或主页链接/UID 同步。
 - **双态推荐与网易云双向同步**：
@@ -64,7 +64,7 @@ NcmRadio.pyw
 ```
 
 - **单实例与协议唤醒（`desktop/single_instance.py`, `desktop/winutil.py`）**：启动时先读取 `%APPDATA%/NcmRadio/instance.json` 中记录的命名管道地址（`\\.\pipe\NcmRadio-<user>-<tag>`）与 16 字节随机 `authkey`。若已有实例存活，直接通过 `multiprocessing.connection.Client` 发送命令（如 `show`、`next`、`toggle`）后退出；否则作为主实例开启 `Listener` 监听，并在 `HKCU\Software\Classes\ncmradio` 注册自定义 URL Scheme。
-- **内嵌服务与端侧桥接（`desktop/server.py`, `desktop/app.py`）**：`EmbeddedServer` 在同进程守护线程中启动 `uvicorn.Server`，优先复用上次保存的本地端口以保证前端 `localStorage`（主题、音量）不丢失。前端通过 `window.pywebview.api` 调用 Python 端能力（置顶、隐藏、打开完整面板、上报当前曲目更新托盘提示），Python 端通过 `window.evaluate_js` 调用 `window.ncmRadio.*` 响应托盘与全局快捷键操作。
+- **内嵌服务与端侧桥接（`desktop/server.py`, `desktop/app.py`）**：`EmbeddedServer` 在同进程守护线程中启动 `uvicorn.Server`，优先复用上次保存的本地端口以保证前端 `localStorage`（主题、音量）不丢失。前端通过 `window.pywebview.api` 调用 Python 端能力（隐藏、调节窗口高度、打开完整面板、上报当前曲目更新托盘提示），Python 端通过 `window.evaluate_js` 调用 `window.ncmRadio.*` 响应托盘与全局快捷键操作。
 - **Win32 原生能力纯 `ctypes` 封装（`desktop/winutil.py`）**：不依赖 `pywin32`，直接调用 `kernel32` / `user32` / `shell32` / `winreg` 实现：
   - `RegisterHotKey` + `GetMessageW` 独立消息循环，支持无管理员权限的全局热键；
   - `CreateJobObjectW` 配合 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，在主进程异常退出时由系统自动终止附属进程；

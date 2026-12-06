@@ -35,7 +35,6 @@ class Tray:
             Item("立即同步曲库", lambda: a.sync_now(notify=True)),
             Menu.SEPARATOR,
             Item("账号与设置", lambda: a.open_dashboard()),
-            Item("窗口置顶", lambda: a.set_on_top(not a.on_top), checked=lambda _i: a.on_top),
             Item("开机自启", lambda: a.set_autostart(not a.autostart), checked=lambda _i: a.autostart),
             Item("创建桌面快捷方式", lambda: a.create_shortcut()),
             Menu.SEPARATOR,

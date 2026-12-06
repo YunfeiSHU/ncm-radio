@@ -71,12 +71,8 @@ class Bridge:
         self._app = app
 
     def get_state(self) -> dict[str, Any]:
-        return {"desktop": True, "on_top": self._app.on_top, "autostart": self._app.autostart,
+        return {"desktop": True, "autostart": self._app.autostart,
                 "hotkeys": self._app.hotkeys_registered}
-
-    def toggle_on_top(self) -> bool:
-        self._app.set_on_top(not self._app.on_top)
-        return self._app.on_top
 
     def open_dashboard(self) -> None:
         self._app.show_window()
@@ -112,7 +108,6 @@ class DesktopApp:
         self.quitting = False
         self._stop_event = threading.Event()
         self._sync_lock = threading.Lock()
-        self.on_top = bool(self.settings.get("on_top"))
         self.autostart = winutil.get_autostart(APP_NAME)
 
     # ------------------------------------------------------------- 启动
@@ -159,7 +154,7 @@ class DesktopApp:
             width=COMPACT_WIDTH, height=COMPACT_HEIGHT,
             x=s.get("x"), y=s.get("y"), min_size=(320, 156),
             frameless=True, easy_drag=False, resizable=False, shadow=True,
-            on_top=self.on_top, hidden=self.start_hidden, background_color="#12131a",
+            hidden=self.start_hidden, background_color="#12131a",
         )
         self.window.events.closing += self._on_closing
         self.window.events.loaded += lambda: self.page_ready.set()
@@ -283,14 +278,6 @@ class DesktopApp:
 
     def toggle_window(self) -> None:
         self.hide_window() if self.visible else self.show_window()
-
-    def set_on_top(self, value: bool) -> None:
-        self.on_top = value
-        if self.window:
-            self.window.on_top = value
-        self.settings.update(on_top=value)
-        if self.tray:
-            self.tray.refresh()
 
     def set_autostart(self, value: bool) -> None:
         winutil.set_autostart(APP_NAME, launch_command(["--minimized"]) if value else None)

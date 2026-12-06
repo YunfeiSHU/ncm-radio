@@ -492,7 +492,6 @@
     </div>
     <div class="head-links">
       <button class="link-btn" id="themeBtn" title="切换深色/浅色主题">☀</button>
-      <button class="link-btn" id="pinBtn" title="窗口置顶" hidden>📌</button>
       <button class="link-btn" id="trayBtn" title="隐藏到托盘（Ctrl+Alt+M 呼出）" hidden>—</button>
       <a class="link-btn" id="dashLink" href="/">完整面板</a>
     </div>
@@ -995,15 +994,7 @@
     const api = desktopApi();
     if (!api) return;
     const st = await api.get_state().catch(() => null);
-    const pin = $("#pinBtn");
-    pin.hidden = false;
     $("#trayBtn").hidden = false;
-    pin.classList.toggle("on", !!(st && st.on_top));
-    pin.addEventListener("click", async () => {
-      const on = await api.toggle_on_top();
-      pin.classList.toggle("on", !!on);
-      toast(on ? "窗口已置顶" : "已取消置顶");
-    });
     $("#trayBtn").addEventListener("click", () => api.hide_window());
     $("#dashLink").addEventListener("click", (e) => {
       e.preventDefault();

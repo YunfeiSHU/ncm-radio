@@ -5,7 +5,6 @@ import {
   Minus,
   Moon,
   Pause,
-  Pin,
   Play,
   RefreshCw,
   Settings,
@@ -95,7 +94,6 @@ export default function App() {
 
   // Desktop & Settings
   const [isDesktop, setIsDesktop] = useState(false);
-  const [onTop, setOnTop] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [ncmStatus, setNcmStatus] = useState<NcmAccountStatus | null>(null);
@@ -355,15 +353,9 @@ export default function App() {
 
   // Desktop bridge init
   useEffect(() => {
-    const initBridge = async () => {
-      const api = desktopApi();
-      if (!api) return;
-      setIsDesktop(true);
-      try {
-        const st = await api.get_state();
-        setOnTop(Boolean(st?.on_top));
-      } catch {
-        // ignore
+    const initBridge = () => {
+      if (desktopApi()) {
+        setIsDesktop(true);
       }
     };
     window.addEventListener("pywebviewready", initBridge);
@@ -625,21 +617,6 @@ export default function App() {
                 >
                   {mode === "discovery" ? "新歌" : "听过"}
                 </button>
-                {isDesktop && (
-                  <button
-                    onClick={async () => {
-                      const next = await desktopApi()?.toggle_on_top();
-                      setOnTop(Boolean(next));
-                      showToast(next ? "窗口已置顶" : "已取消置顶");
-                    }}
-                    title="窗口置顶"
-                    className={`w-6 h-6 rounded-full flex items-center justify-center transition ${
-                      onTop ? "text-rose-400" : "opacity-60 hover:opacity-100"
-                    }`}
-                  >
-                    <Pin className="w-3.5 h-3.5" />
-                  </button>
-                )}
                 <button
                   onClick={() => toggleSettings()}
                   title="设置与账号同步"

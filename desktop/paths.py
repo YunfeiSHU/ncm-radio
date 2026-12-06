@@ -35,7 +35,6 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "y": None,
     "width": 360,
     "height": 176,
-    "on_top": False,
     "hotkeys": True,
     "close_to_tray": True,
     "auto_sync_hours": 6,

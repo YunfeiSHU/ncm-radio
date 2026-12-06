@@ -46,8 +46,7 @@ export interface FeedbackResponse {
 }
 
 export interface DesktopBridge {
-  get_state: () => Promise<{ desktop?: boolean; on_top?: boolean; hotkeys?: string[] }>;
-  toggle_on_top: () => Promise<boolean>;
+  get_state: () => Promise<{ desktop?: boolean; hotkeys?: string[] }>;
   hide_window: () => Promise<void>;
   set_window_height?: (height: number) => Promise<void>;
   report_now_playing: (title: string, artist: string) => Promise<void>;
