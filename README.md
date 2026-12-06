@@ -93,9 +93,10 @@ NcmRadio.pyw
 
 1. **基础行为权重**：遍历 `user_library`，对每首曲目计算基础贡献：
 
-   ```math
-   \text{base} = 1.0 + 0.6 \cdot \mathbb{I}(\text{favorite}) + \min\bigl(2.5,\; 0.5\ln(1 + \text{playCount})\bigr) + \min\bigl(0.5,\; 0.15 \cdot |\text{playlists}|\bigr)
-   ```
+$$
+\mathrm{base} = 1.0 + 0.6 \cdot \mathbb{I}(\mathrm{favorite}) + \min\bigl(2.5,\; 0.5\ln(1 + \mathrm{playCount})\bigr) + \min\bigl(0.5,\; 0.15 \cdot |\mathrm{playlists}|\bigr)
+$$
+
 2. **抑制头部垄断**：将基础分累加至歌手与风格标签（同时把自建歌单名称作为弱风格信号），再经 `math.log1p` 压缩并按峰值归一化到 $[0, 1]$，避免单曲循环极多的某个歌手吞没整体画像。
 3. **实时反馈叠加修正**：
    - `like`：对应歌手权重 `+0.3`、标签权重 `+0.2`；
@@ -108,16 +109,17 @@ NcmRadio.pyw
 
 - **轨道 A：听过的歌（`recommend_collected`）**：
   - 过滤 `dislike` 黑名单及 `recent_recommend_hours`（默认 24 小时）内刚推过的歌曲；候选不足 `limit` 时，从冷却池中按「距离上次推荐时间最久」顺序回补。
-  - 对历史播放次数做全局最大值对数归一化：$S_{\text{play}} = \frac{\ln(1 + \text{play\_count})}{\ln(1 + \max(\text{play\_count}))}$，统一融合播放频次、歌手/标签偏好与时间唤醒分：`0.35 * S_play + 0.25 * W_artist + 0.15 * W_tag + 0.25 * min(1, days / 730)`。
+  - 对历史播放次数做全局最大值对数归一化：$S_{\mathrm{play}} = \frac{\ln(1 + \mathrm{playCount})}{\ln(1 + \max(\mathrm{playCount}))}$，统一融合播放频次、歌手/标签偏好与时间唤醒分：`0.35 * S_play + 0.25 * W_artist + 0.15 * W_tag + 0.25 * min(1, days / 730)`。
 - **轨道 B：发现新歌（`recommend_discovery`）**：
   1. **严格硬过滤与跨版本去重**：排除已收藏与已拉黑的 `song_id`；通过 `app/utils.py` 中的 `dedupe_key` 正则剥离中英文括号内容及 `Live / Remix / 伴奏 / 翻唱 / Remastered` 等后缀，对「标准化歌名 + 排序歌手名」去重。
   2. **四维内容相似度与可控探索**：
-     - 歌手匹配 $S_{\text{artist}}$、Top-K 标签余弦相似度 $S_{\text{tag}}$、年代分段衰减匹配 $S_{\text{decade}}$（同年代 `1.0` / 相邻年代 `0.6` / 其余 `0.2`）与热度高斯匹配 $S_{\text{pop}} = \exp\bigl(-\frac{(pop-\mu)^2}{2\sigma^2}\bigr)$；
+     - 歌手匹配 $S_{\mathrm{artist}}$、Top-K 标签余弦相似度 $S_{\mathrm{tag}}$、年代分段衰减匹配 $S_{\mathrm{decade}}$（同年代 `1.0` / 相邻年代 `0.6` / 其余 `0.2`）与热度高斯匹配 $S_{\mathrm{pop}} = \exp\bigl(-\frac{(pop-\mu)^2}{2\sigma^2}\bigr)$；
      - 内容分加权：`base = 0.35 * S_artist + 0.35 * S_tag + 0.15 * S_decade + 0.15 * S_pop`，再按探索度混合：
 
-       ```math
-       \text{score} = (1 - r_{\text{explore}}) \cdot \text{base} + r_{\text{explore}} \cdot \epsilon,\quad \epsilon \sim U(0, 1)
-       ```
+$$
+\mathrm{score} = (1 - r_{\mathrm{explore}}) \cdot \mathrm{base} + r_{\mathrm{explore}} \cdot \epsilon,\quad \epsilon \sim U(0, 1)
+$$
+
   3. **短期降权与多样性重排**：近 6 小时内出现过的发现曲目（`recent_discovery`）对其最终得分乘以 `0.2` 软后置，并通过 `_diversify` 限制单批中同一歌手最多出现 `max_per_artist` 首（默认 2 首）。
 - **喜欢 / 不喜欢双向同步**：Cookie 登录态下，`like`/`unlike` 通过 `weapi` 调用 `/weapi/song/like`，`dislike` 调用 `/weapi/v1/radio/trash/add`；UID 只读或离线时自动降级为仅本地生效。
 
