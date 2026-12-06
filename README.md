@@ -8,8 +8,8 @@
 - **全局快捷键**：`Ctrl+Alt+M` 显示/隐藏窗口、`Ctrl+Alt+P` 播放/暂停、`Ctrl+Alt+Right` 下一首、`Ctrl+Alt+L` 喜欢当前歌曲（无需管理员权限）。
 - **纯 Python 直连网易云**：内置 `weapi` / `eapi` 加密客户端直接请求 `music.163.com`，支持主页链接/UID 免登录同步或 Cookie 导入（Cookie 经 Windows DPAPI 加密落盘）。
 - **双轨推荐与即时反馈**：
-  - **库内唤醒（重温收藏）**：遗忘老歌 / 常听稳妥 / 场景模式（深夜、专注、通勤、动感）。
-  - **库外发现（发现新歌）**：基于口味画像在未收藏候选池中打分，严格同曲跨版本去重，支持实时调节探索度与「喜欢 / 跳过 / 拉黑」闭环。
+  - **库内唤醒（重温收藏）**：遗忘老歌（`rediscover`）/ 常听稳妥（`comfort`）。
+  - **库外发现（发现新歌）**：基于口味画像在未收藏候选池中按四维内容相似度打分，严格同曲跨版本去重，支持可控探索度与「喜欢 / 跳过 / 拉黑」闭环。
 - **内置流媒体与本地曲库**：服务端 Range 代理播放网易云音频流与本地封面缓存；也支持 `local_dir` 模式扫描本地 `.mp3/.flac/.m4a` 等音频元数据并直接播放。
 
 ---
@@ -56,12 +56,12 @@ NcmRadio.pyw
        ├─ SingleInstance   ──► Windows 命名管道 IPC，保证单实例并转发 ncmradio:// 指令
        ├─ EmbeddedServer   ──► 后台线程运行 uvicorn + FastAPI，端口持久化至 desktop.json
        ├─ pywebview 窗口    ──► 主窗加载 /mini（Bridge 暴露 js_api），完整面板按需加载 /
-       ├─ Tray (pystray)   ──► 托盘菜单、当前曲目气泡、场景切换与自启开关
+       ├─ Tray (pystray)   ──► 托盘菜单、当前曲目气泡与自启开关
        ├─ HotkeyThread     ──► Win32 RegisterHotKey 消息循环，全局快捷键控制
        └─ JobObject        ──► Win32 Job Object，进程退出或崩溃时内核级清理子进程
 ```
 
-- **单实例与协议唤醒（`desktop/single_instance.py`, `desktop/winutil.py`）**：启动时先读取 `%APPDATA%/NcmRadio/instance.json` 中记录的命名管道地址（`\\.\pipe\NcmRadio-<user>-<tag>`）与 16 字节随机 `authkey`。若已有实例存活，直接通过 `multiprocessing.connection.Client` 发送命令（如 `show`、`next`、`scene/night`）后退出；否则作为主实例开启 `Listener` 监听，并在 `HKCU\Software\Classes\ncmradio` 注册自定义 URL Scheme。
+- **单实例与协议唤醒（`desktop/single_instance.py`, `desktop/winutil.py`）**：启动时先读取 `%APPDATA%/NcmRadio/instance.json` 中记录的命名管道地址（`\\.\pipe\NcmRadio-<user>-<tag>`）与 16 字节随机 `authkey`。若已有实例存活，直接通过 `multiprocessing.connection.Client` 发送命令（如 `show`、`next`、`toggle`）后退出；否则作为主实例开启 `Listener` 监听，并在 `HKCU\Software\Classes\ncmradio` 注册自定义 URL Scheme。
 - **内嵌服务与端侧桥接（`desktop/server.py`, `desktop/app.py`）**：`EmbeddedServer` 在同进程守护线程中启动 `uvicorn.Server`，优先复用上次保存的本地端口以保证前端 `localStorage`（主题、音量）不丢失。前端通过 `window.pywebview.api` 调用 Python 端能力（置顶、隐藏、打开完整面板、上报当前曲目更新托盘提示），Python 端通过 `window.evaluate_js` 调用 `window.ncmRadio.*` 响应托盘与全局快捷键操作。
 - **Win32 原生能力纯 `ctypes` 封装（`desktop/winutil.py`）**：不依赖 `pywin32`，直接调用 `kernel32` / `user32` / `shell32` / `winreg` 实现：
   - `RegisterHotKey` + `GetMessageW` 独立消息循环，支持无管理员权限的全局热键；
@@ -105,20 +105,21 @@ NcmRadio.pyw
 ### 4. 双轨推荐引擎与可解释理由（`app/engine/recommender.py`, `app/engine/explainer.py`）
 
 - **轨道 A：已收藏唤醒（`recommend_collected`）**：
-  - 先过滤 `dislike` 黑名单及 `recent_recommend_hours`（默认 24 小时）内刚推过的歌曲（不足 `limit` 时再回补）。
-  - 支持三种模式：
-    - `rediscover`（遗忘老歌）：综合收藏天数 `min(1, days_since / 730)`、歌手权重、标签权重、播放量与场景加权；
-    - `comfort`（稳妥循环）：侧重高偏好歌手/标签与高频播放分；
-    - `scene`（场景模式）：按 `config.yaml` 中配置的场景标签重合度与安静/动感时长特征打分。
+  - 过滤 `dislike` 黑名单及 `recent_recommend_hours`（默认 24 小时）内刚推过的歌曲；候选不足 `limit` 时，从冷却池中按「距离上次推荐时间最久」顺序回补。
+  - 对历史播放次数做全局最大值对数归一化：$S_{\text{play}} = \frac{\ln(1 + \text{play\_count})}{\ln(1 + \max(\text{play\_count}))}$，支持两种模式：
+    - `rediscover`（遗忘老歌）：`0.45 * min(1, days / 730) + 0.25 * S_play + 0.20 * W_artist + 0.10 * W_tag`；
+    - `comfort`（稳妥循环）：`0.45 * S_play + 0.30 * W_artist + 0.25 * W_tag`。
 - **轨道 B：未收藏发现（`recommend_discovery`）**：
-  1. **严格硬过滤与跨版本去重**：排除已收藏与已拉黑的 `song_id`；通过 `app/utils.py` 中的 `dedupe_key` 正则剥离中英文括号内容及 `Live / Remix / 伴奏 / 翻唱 / Remastered` 等后缀，对「标准化歌名 + 排序歌手名」去重，防止收藏歌曲的其它版本或重复候选混入。
-  2. **多维相似度与可控探索**：分别计算歌手匹配 $S_{\text{artist}}$、标签/场景匹配 $S_{\text{tag}}$、年代匹配 $S_{\text{decade}}$ 与热度高斯匹配 $S_{\text{pop}} = \exp\bigl(-\frac{(pop-\mu)^2}{2\sigma^2}\bigr)$，按权重加和得到内容分 `base`，再与随机探索项混合：
+  1. **严格硬过滤与跨版本去重**：排除已收藏与已拉黑的 `song_id`；通过 `app/utils.py` 中的 `dedupe_key` 正则剥离中英文括号内容及 `Live / Remix / 伴奏 / 翻唱 / Remastered` 等后缀，对「标准化歌名 + 排序歌手名」去重。
+  2. **四维内容相似度与可控探索**：
+     - 歌手匹配 $S_{\text{artist}}$、Top-K 标签余弦相似度 $S_{\text{tag}}$、年代分段衰减匹配 $S_{\text{decade}}$（同年代 `1.0` / 相邻年代 `0.6` / 其余 `0.2`）与热度高斯匹配 $S_{\text{pop}} = \exp\bigl(-\frac{(pop-\mu)^2}{2\sigma^2}\bigr)$；
+     - 内容分加权：`base = 0.35 * S_artist + 0.35 * S_tag + 0.15 * S_decade + 0.15 * S_pop`，再按探索度混合：
 
-     ```math
-     \text{score} = (1 - r_{\text{explore}}) \cdot \text{base} + r_{\text{explore}} \cdot \epsilon,\quad \epsilon \sim U(0, 1)
-     ```
-  3. **短期防重与多样性重排**：将近 6 小时内出现过的发现曲目后置（`recent_discovery` 最多保留 7 天 / 500 条），并通过 `_diversify` 限制单批中同一歌手最多出现 `max_per_artist` 首（默认 2 首）。
-- **推荐理由生成（`app/engine/explainer.py`）**：提取命中的最高维度（如「收藏 2 年没重温了」「曾经循环过很多次」「和你常听的 XXX 风格接近」「适合深夜场景」等），拼装成不超过 3 段的自然中文短句。
+       ```math
+       \text{score} = (1 - r_{\text{explore}}) \cdot \text{base} + r_{\text{explore}} \cdot \epsilon,\quad \epsilon \sim U(0, 1)
+       ```
+  3. **短期降权与多样性重排**：近 6 小时内出现过的发现曲目（`recent_discovery`）对其最终得分乘以 `0.2` 软后置，并通过 `_diversify` 限制单批中同一歌手最多出现 `max_per_artist` 首（默认 2 首）。
+- **推荐理由生成（`app/engine/explainer.py`）**：基于各子项加权贡献度 `contrib`，过滤相对占比 `< 15%` 的维度，取 Top-2 贡献维度拼装为不超过 2 句的自然中文短句（如「收藏 2 年没重温了，你最常听的周杰伦经典曲目」「来自你常听的 Aimer，和你常听的 J-Pop 风格很接近」）。
 
 ---
 
@@ -129,7 +130,7 @@ ncm-recommender/
 ├── NcmRadio.pyw               # Windows 桌面端无控制台启动入口
 ├── radio.bat                  # 桌面端命令行/快捷启动脚本
 ├── run.py                     # 可选：独立 FastAPI Web 服务入口
-├── config.yaml                # 默认配置（端口、数据源模式、推荐权重、场景标签）
+├── config.yaml                # 默认配置（端口、数据源模式、推荐权重）
 ├── requirements.txt           # Python 依赖
 ├── desktop/                   # 桌面端外壳层
 │   ├── app.py                 # 主控逻辑、Bridge JS API、定时后台同步
@@ -179,7 +180,7 @@ ncm-recommender/
 | `recommend.rediscover_min_age_days` | `60` | 判定为「遗忘老歌」的最少收藏天数 |
 | `recommend.recent_recommend_hours` | `24` | 收藏曲目短期防重窗口（小时） |
 | `recommend.explore_rate` | `0.2` | 发现新歌默认探索度（`0.0` 保守 ↔ `1.0` 随机探索） |
-| `scenes` | `night` / `focus` / `commute` / `workout` | 各场景的匹配标签与静谧/动感时长偏好 |
+| `recommend.weights` | `0.35 / 0.35 / 0.15 / 0.15` | 未收藏发现的 `artist / tag / decade / popularity` 内容相似度权重 |
 
 环境变量可覆盖配置：`NCM_DATA_DIR`、`NCM_CONFIG`、`NCM_MODE`、`NCM_DB_PATH`、`NCM_PORT`、`NCM_NCM_API`。
 

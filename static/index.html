@@ -608,10 +608,6 @@
           </div>
         </div>
         <div class="control-group">
-          <span class="control-label">场景</span>
-          <div class="pills" id="scenePills"></div>
-        </div>
-        <div class="control-group">
           <input type="search" class="filter-input" id="filterInput" placeholder="过滤歌名 / 歌手 / 标签…">
         </div>
       </div>
@@ -675,7 +671,6 @@
     mode: "rediscover",
     authMethod: "uid",
     authPanelOpen: false,
-    scene: "",
     explore: 0.2,
     filter: "",
     loading: false,
@@ -848,7 +843,6 @@
         modeBadge.className = `badge ${isNcm ? "mode-ncm" : "mode-mock"}`;
       }
     }
-    renderScenes();
     await loadNcmAccountStatus();
   }
 
@@ -961,14 +955,6 @@
     `).join("") || '<span class="chip">暂无</span>';
   }
 
-  function renderScenes() {
-    const scenes = (state.status && state.status.scenes) || {};
-    const entries = [["", "全部"], ...Object.entries(scenes)];
-    $("#scenePills").innerHTML = entries.map(([key, label]) => `
-      <button class="pill${state.scene === key ? " active" : ""}" data-scene="${esc(key)}">${esc(label)}</button>
-    `).join("");
-  }
-
   // ------------------------------------------------------------------ 推荐
   function renderSkeletons(count = 6) {
     cardsEl.innerHTML = Array.from({ length: count }, () => '<div class="skeleton"></div>').join("");
@@ -1055,13 +1041,12 @@
     } else {
       url = `/api/recommend/discovery?limit=10&explore_rate=${state.explore}`;
     }
-    if (state.scene) url += `&scene=${encodeURIComponent(state.scene)}`;
 
     try {
       const songs = await request(url);
       if (!songs.length) {
         if (refill) {
-          toast("暂时没有更多新歌了，换换场景或探索度试试");
+          toast("暂时没有更多新歌了，调整探索度试试");
         } else if (state.tab === "discovery" && state.status?.mode === "local_dir") {
           showEmpty("桌面本地模式暂不拉取在线候选", "当前处于免扫码「桌面本地曲库」模式，可切回「重温收藏」浏览你的本地音乐推荐。");
         } else if ((state.status?.library_count || 0) === 0) {
@@ -1072,7 +1057,7 @@
               : "请在上方粘贴网易云桌面端主页链接 / UID 或 Cookie（MUSIC_U），免扫码绑定并同步你的歌单。"
           );
         } else {
-          showEmpty("这一批已经推荐完啦", "试试「换一批」、切换场景，或调整探索度。");
+          showEmpty("这一批已经推荐完啦", "试试「换一批」或调整探索度。");
         }
         return;
       }
@@ -1107,7 +1092,6 @@
         song_id: song.song_id,
         track_type: song.track_type,
         action,
-        scene: state.scene || null,
       }),
     });
   }
@@ -1246,14 +1230,6 @@
       document.querySelectorAll("#modeSeg button").forEach((el) => el.classList.toggle("active", el === button));
       loadRecommend();
     });
-  });
-
-  $("#scenePills").addEventListener("click", (event) => {
-    const pill = event.target.closest(".pill");
-    if (!pill) return;
-    state.scene = pill.dataset.scene;
-    renderScenes();
-    loadRecommend();
   });
 
   const exploreRange = $("#exploreRange");

@@ -143,32 +143,6 @@
     }
     [data-theme="dark"] .seg button.active { color: #fff; }
 
-    .scenes {
-      display: flex;
-      gap: 6px;
-      overflow-x: auto;
-      padding-bottom: 2px;
-      flex-shrink: 0;
-      scrollbar-width: none;
-    }
-    .scenes::-webkit-scrollbar { display: none; }
-    .pill {
-      border: 1px solid var(--border);
-      background: var(--panel);
-      color: var(--muted);
-      font-size: 11.5px;
-      padding: 4px 11px;
-      border-radius: 999px;
-      white-space: nowrap;
-      transition: all 0.15s;
-    }
-    .pill:hover { color: var(--text); border-color: var(--border-strong); }
-    .pill.active {
-      color: #fff;
-      border-color: transparent;
-      background: linear-gradient(135deg, #f35252, #d42b2b);
-    }
-
     /* 主播控卡片 */
     .now-card {
       padding: 15px 15px 13px;
@@ -530,8 +504,6 @@
     <button data-track="discovery">发现新歌</button>
   </div>
 
-  <div class="scenes" id="scenePills"></div>
-
   <section class="now-card">
     <div class="now-top">
       <span class="tag-pill" id="trackBadge">按喜好选歌</span>
@@ -609,8 +581,6 @@
 
   const state = {
     track: "comfort",
-    scene: "",
-    scenes: {},
     queue: [],
     index: -1,
     nowSong: null,
@@ -718,13 +688,6 @@
     return state.nowSong;
   }
 
-  function renderScenes() {
-    const entries = [["", "全部"], ...Object.entries(state.scenes || {})];
-    $("#scenePills").innerHTML = entries.map(([key, label]) => `
-      <button class="pill${state.scene === key ? " active" : ""}" data-scene="${esc(key)}">${esc(label)}</button>
-    `).join("");
-  }
-
   function setPlayingVisual(isPlaying) {
     state.playing = isPlaying;
     $("#discEl").classList.toggle("playing", isPlaying);
@@ -789,7 +752,6 @@
     } else {
       url = `/api/recommend/collected?limit=12&mode=${encodeURIComponent(reqTrack)}`;
     }
-    if (state.scene) url += `&scene=${encodeURIComponent(state.scene)}`;
     try {
       const songs = (await request(url)) || [];
       songs.forEach((s) => { s._mode = reqTrack; });
@@ -819,7 +781,6 @@
           song_id: song.song_id,
           track_type: song.track_type,
           action,
-          scene: state.scene || null,
         }),
       });
     } catch (_) {}
@@ -1001,12 +962,6 @@
     });
   });
 
-  $("#scenePills").addEventListener("click", (e) => {
-    const pill = e.target.closest("[data-scene]");
-    if (!pill) return;
-    setScene(pill.dataset.scene);
-  });
-
   // 窗内快捷操作
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" && e.target.type !== "range") return;
@@ -1023,19 +978,6 @@
       $("#likeBtn").click();
     }
   });
-
-  async function setScene(key) {
-    const next = key || "";
-    state.scene = next;
-    renderScenes();
-    desktopCall("report_scene", state.scene);
-    const keepCurrent = state.hasActiveTrack;
-    await loadQueue({ autoPlay: false, preserveCurrent: keepCurrent });
-    if (keepCurrent) {
-      const label = next ? (state.scenes[next] || next) : "全部";
-      toast(`已切换风格「${label}」，当前歌曲播完后生效`);
-    }
-  }
 
   // 桌面端桥接
   function desktopApi() {
@@ -1079,7 +1021,6 @@
     next: () => $("#nextBtn").click(),
     like: () => $("#likeBtn").click(),
     reload: () => loadQueue({ autoPlay: true }),
-    setScene: (key) => setScene(key),
     refreshStatus: () => refreshStatus(),
   };
 
@@ -1089,8 +1030,6 @@
         request("/api/status"),
         request("/api/ncm/status").catch(() => null),
       ]);
-      state.scenes = status.scenes || {};
-      renderScenes();
       const who = ncm && ncm.logged_in ? `${ncm.nickname} · ` : "";
       state.needsSetup = status.library_count === 0 || (status.mode === "ncm" && !(ncm && ncm.logged_in));
       $("#userSub").textContent = `${who}曲库 ${status.library_count} 首 · 候选 ${status.candidate_count} 首`;

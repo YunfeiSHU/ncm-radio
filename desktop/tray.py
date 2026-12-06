@@ -24,18 +24,6 @@ class Tray:
         self.icon = pystray.Icon("ncmradio", make_icon(64), APP_TITLE, self._menu())
         self._thread: threading.Thread | None = None
 
-    def _scene_items(self):
-        def make(key: str, label: str) -> Item:
-            return Item(
-                label,
-                lambda: self.app.run_action(f"scene/{key}"),
-                checked=lambda _i: self.app.current_scene == key,
-                radio=True,
-            )
-
-        scenes = [("", "全部")] + list(self.app.scene_labels.items())
-        return [make(k, v) for k, v in scenes]
-
     def _menu(self) -> Menu:
         a = self.app
         return Menu(
@@ -46,7 +34,6 @@ class Tray:
             Item("喜欢当前歌曲", lambda: a.run_action("like")),
             Item("换一批推荐", lambda: a.run_action("reload")),
             Item("立即同步曲库", lambda: a.sync_now(notify=True)),
-            Item("场景", Menu(lambda: self._scene_items())),
             Menu.SEPARATOR,
             Item("打开完整面板", lambda: a.open_dashboard()),
             Item("窗口置顶", lambda: a.set_on_top(not a.on_top), checked=lambda _i: a.on_top),

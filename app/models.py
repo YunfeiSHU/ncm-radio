@@ -76,7 +76,6 @@ class FeedbackRequest(BaseModel):
     song_id: str
     track_type: TrackType = "collected"
     action: FeedbackAction
-    scene: str | None = None
 
 
 class FeedbackResult(BaseModel):
@@ -200,7 +199,6 @@ class StatusResponse(BaseModel):
     ncm_logged_in: bool = False
     has_mock_data: bool = False
     local_music_dir: str = ""
-    scenes: dict[str, str] = Field(default_factory=dict)
 
 
 class HealthResponse(BaseModel):

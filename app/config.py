@@ -57,18 +57,11 @@ DEFAULTS: dict[str, Any] = {
         "recent_recommend_hours": 24,
         "explore_rate": 0.2,
         "weights": {
-            "artist": 0.40,
-            "tag": 0.30,
-            "decade": 0.10,
-            "popularity": 0.10,
-            "explore": 0.10,
+            "artist": 0.35,
+            "tag": 0.35,
+            "decade": 0.15,
+            "popularity": 0.15,
         },
-    },
-    "scenes": {
-        "night": {"label": "深夜", "tags": ["深夜", "抒情", "民谣", "爵士", "纯音乐", "R&B", "日语"], "prefer_quiet": True},
-        "focus": {"label": "专注", "tags": ["纯音乐", "轻音乐", "电子", "专注", "器乐"], "prefer_quiet": True},
-        "commute": {"label": "通勤", "tags": ["流行", "华语", "摇滚", "说唱", "通勤", "英语"], "prefer_quiet": False},
-        "workout": {"label": "动感", "tags": ["电子", "摇滚", "说唱", "动感", "运动"], "prefer_quiet": False},
     },
 }
 

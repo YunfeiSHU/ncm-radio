@@ -26,7 +26,7 @@ def app(db, config):
     "raw, expected",
     [
         ("ncmradio://next", "next"),
-        ('"ncmradio://scene/night/"', "scene/night"),
+        ('"ncmradio://toggle/"', "toggle"),
         ("NCMRADIO:Dashboard", "dashboard"),
         ("ncmradio://", "show"),
         ("toggle_window", "toggle_window"),

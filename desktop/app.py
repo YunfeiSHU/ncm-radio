@@ -3,13 +3,12 @@
 用法：
     pythonw NcmRadio.pyw                 正常启动
     pythonw NcmRadio.pyw --minimized     启动后只驻留托盘（开机自启用）
-    pythonw NcmRadio.pyw ncmradio://next 发给已运行实例：show/hide/toggle/next/like/reload/dashboard/scene/<key>/quit
+    pythonw NcmRadio.pyw ncmradio://next 发给已运行实例：show/hide/toggle/next/like/reload/dashboard/quit
     python  NcmRadio.pyw --debug         开启 WebView 开发者工具与控制台日志
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import subprocess
@@ -56,7 +55,7 @@ def setup_logging(debug: bool) -> None:
 
 
 def normalize_message(arg: str) -> str:
-    """'ncmradio://scene/night/' -> 'scene/night'。"""
+    """'ncmradio://next/' -> 'next'。"""
     text = arg.strip().strip('"')
     if text.lower().startswith(f"{URL_SCHEME}:"):
         text = text[len(URL_SCHEME) + 1:]
@@ -86,11 +85,6 @@ class Bridge:
     def report_now_playing(self, title: str, artist: str) -> None:
         self._app.on_now_playing(title, artist)
 
-    def report_scene(self, scene: str) -> None:
-        self._app.current_scene = scene or ""
-        if self._app.tray:
-            self._app.tray.refresh()
-
 
 class DesktopApp:
     def __init__(self, argv: list[str]) -> None:
@@ -114,8 +108,6 @@ class DesktopApp:
         self._sync_lock = threading.Lock()
         self.on_top = bool(self.settings.get("on_top"))
         self.autostart = winutil.get_autostart(APP_NAME)
-        self.current_scene = ""
-        self.scene_labels: dict[str, str] = {}
 
     # ------------------------------------------------------------- 启动
     def run(self) -> int:
@@ -139,7 +131,6 @@ class DesktopApp:
         from app.config import get_config
 
         config = get_config()
-        self.scene_labels = {k: v.get("label", k) for k, v in (config.get("scenes") or {}).items()}
 
         from app.main import create_app
 
@@ -248,17 +239,7 @@ class DesktopApp:
             self.run_action(msg)
 
     def run_action(self, action: str) -> None:
-        if action.startswith("scene/"):
-            key = action.split("/", 1)[1]
-            if key in ("all", ""):
-                key = ""
-            if key and key not in self.scene_labels:
-                return
-            self.current_scene = key
-            self.eval_js(f"window.ncmRadio && window.ncmRadio.setScene({json.dumps(key)})")
-            if self.tray:
-                self.tray.refresh()
-        elif action in JS_ACTIONS:
+        if action in JS_ACTIONS:
             self.eval_js(f"window.ncmRadio && window.ncmRadio.{JS_ACTIONS[action]}")
         else:
             self.show_window()

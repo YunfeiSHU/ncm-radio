@@ -29,28 +29,8 @@ recommend:
   rediscover_min_age_days: 60  # “遗忘老歌”最少收藏天数
   recent_recommend_hours: 24   # 已收藏歌曲在该时间窗口内不重复推荐
   explore_rate: 0.2            # 默认探索度（0=保守，1=惊喜）
-  weights:                     # 未收藏新歌打分权重（对应 S_artist / S_tag / S_decade / S_pop / ε）
-    artist: 0.40
-    tag: 0.30
-    decade: 0.10
-    popularity: 0.10
-    explore: 0.10
-
-# 场景 -> 标签 / 时长偏好。用于“深夜 / 专注 / 通勤 / 动感 / 全部”筛选。
-scenes:
-  night:
-    label: "深夜"
-    tags: ["深夜", "抒情", "民谣", "爵士", "纯音乐", "R&B", "日语"]
-    prefer_quiet: true
-  focus:
-    label: "专注"
-    tags: ["纯音乐", "轻音乐", "电子", "专注", "器乐"]
-    prefer_quiet: true
-  commute:
-    label: "通勤"
-    tags: ["流行", "华语", "摇滚", "说唱", "通勤", "英语"]
-    prefer_quiet: false
-  workout:
-    label: "动感"
-    tags: ["电子", "摇滚", "说唱", "动感", "运动"]
-    prefer_quiet: false
+  weights:                     # 未收藏新歌内容相似度权重（S_artist / S_tag / S_decade / S_pop）
+    artist: 0.35
+    tag: 0.35
+    decade: 0.15
+    popularity: 0.15

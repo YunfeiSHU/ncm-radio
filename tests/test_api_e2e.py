@@ -36,7 +36,7 @@ def test_status_before_sync(client):
     status = client.get("/api/status").json()
     assert status["mode"] == "mock"
     assert status["library_count"] == 0
-    assert status["scenes"]
+    assert "scenes" not in status
 
 
 def test_full_flow(client):

@@ -86,7 +86,6 @@ def _resolve_local_dir(db: Database, config: dict, override: str | None = None) 
 def get_status(db: DbDep, config: ConfigDep) -> StatusResponse:
     stats = db.stats()
     mode = str(config["data_source"].get("mode", "mock"))
-    scenes = {key: (value or {}).get("label", key) for key, value in (config.get("scenes") or {}).items()}
 
     session_file = config["data_source"].get("session_file") or "data/session.json"
     session_path = project_path(session_file)
@@ -103,7 +102,6 @@ def get_status(db: DbDep, config: ConfigDep) -> StatusResponse:
         ncm_logged_in=mode == "ncm" and session_path.exists(),
         has_mock_data=bool(db.load_profile("mock_seeded_at")),
         local_music_dir=_resolve_local_dir(db, config),
-        scenes=scenes,
     )
 
 
@@ -389,10 +387,9 @@ def recommend_collected(
     recommender: RecommenderDep,
     config: ConfigDep,
     limit: int = Query(10, ge=1, le=50),
-    mode: str = Query("rediscover", pattern="^(rediscover|comfort|scene)$"),
-    scene: str | None = Query(None),
+    mode: str = Query("rediscover", pattern="^(rediscover|comfort)$"),
 ) -> list[RecommendedSong]:
-    songs = recommender.recommend_collected(limit=limit, mode=mode, scene=scene)
+    songs = recommender.recommend_collected(limit=limit, mode=mode)
     return _fill_missing_covers(request, songs, config)
 
 
@@ -403,9 +400,8 @@ def recommend_discovery(
     config: ConfigDep,
     limit: int = Query(10, ge=1, le=50),
     explore_rate: float = Query(0.2, ge=0.0, le=1.0),
-    scene: str | None = Query(None),
 ) -> list[RecommendedSong]:
-    songs = recommender.recommend_discovery(limit=limit, explore_rate=explore_rate, scene=scene)
+    songs = recommender.recommend_discovery(limit=limit, explore_rate=explore_rate)
     return _fill_missing_covers(request, songs, config)
 
 
@@ -420,7 +416,7 @@ def submit_feedback(
     if not song:
         raise HTTPException(status_code=404, detail=f"歌曲不存在: {payload.song_id}")
 
-    db.add_feedback(payload.song_id, payload.track_type, payload.action, payload.scene)
+    db.add_feedback(payload.song_id, payload.track_type, payload.action)
 
     message = ""
     if payload.action == "like":
@@ -480,11 +476,6 @@ def stream_local_audio(song_id: str, db: DbDep, config: ConfigDep) -> FileRespon
 
 
 # ---------------------------------------------------------------------- 工具
-@router.get("/scenes")
-def list_scenes(config: ConfigDep) -> dict[str, str]:
-    return {key: (value or {}).get("label", key) for key, value in (config.get("scenes") or {}).items()}
-
-
 @router.get("/settings")
 def get_settings(config: ConfigDep) -> dict:
     ds = config.get("data_source") or {}

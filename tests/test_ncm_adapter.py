@@ -185,8 +185,7 @@ def test_index_html_desktop_first_without_qr_login():
     assert "/api/ncm/stream/" in mini_html
     assert "网易云随心听" in mini_html
     assert "preserveCurrent" in mini_html
-    # 切换模式或场景时不应自动打断当前播放
+    assert "scenePills" not in mini_html
+    # 切换模式时不应自动打断当前播放
     mode_block = mini_html.split('document.querySelectorAll("#modeSeg button")', 1)[1].split("});", 2)[0]
-    scene_block = mini_html.split("async function setScene(key)", 1)[1].split("function desktopApi()", 1)[0]
     assert "autoPlay: false" in mode_block
-    assert "autoPlay: false" in scene_block
