@@ -56,6 +56,10 @@ DEFAULTS: dict[str, Any] = {
         "rediscover_min_age_days": 60,
         "recent_recommend_hours": 24,
         "explore_rate": 0.2,
+        "preset": "balanced",
+        "artist_tag_balance": 0.5,
+        "niche_bias": None,
+        "cloud_pool_ratio": 0.4,
         "weights": {
             "artist": 0.35,
             "tag": 0.35,

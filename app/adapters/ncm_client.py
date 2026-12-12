@@ -214,21 +214,60 @@ class NcmWebClient:
         if path == "/artist/top/song":
             return self._post_weapi("/weapi/artist/top/song", {"id": p.get("id")})
 
+        if path == "/song/wiki/summary":
+            return self._post_eapi(
+                "/eapi/song/wiki/summary/get",
+                "/api/song/wiki/summary/get",
+                {"songId": str(p.get("id") or "").strip()},
+            )
+
+        if path == "/lyric":
+            return self._post_weapi(
+                "/weapi/song/lyric",
+                {"id": str(p.get("id") or "").strip(), "lv": -1, "kv": -1, "tv": -1},
+            )
+
+        if path == "/simi/playlist":
+            return self._post_weapi(
+                "/weapi/discovery/simiPlaylist",
+                {
+                    "songid": str(p.get("id") or "").strip(),
+                    "limit": int(p.get("limit", 10)),
+                    "offset": int(p.get("offset", 0)),
+                },
+            )
+
+        if path == "/simi/artist":
+            return self._post_weapi(
+                "/weapi/discovery/simiArtist",
+                {"artistid": str(p.get("id") or "").strip()},
+            )
+
+        if path == "/recommend/songs":
+            return self._post_weapi("/weapi/v3/discovery/recommend/songs", {})
+
+        if path == "/personal_fm":
+            return self._post_weapi("/weapi/v1/radio/get", {})
+
         if path == "/song/url/v1":
-            sid = str(p.get("id") or "").strip()
+            raw_ids = str(p.get("id") or "").strip()
+            id_list = [part.strip() for part in raw_ids.split(",") if part.strip().isdigit()]
+            ids_expr = "[" + ",".join(id_list) + "]" if id_list else f"[{raw_ids}]"
             level = str(p.get("level") or "exhigh")
             return self._post_eapi(
                 "/eapi/song/enhance/player/url/v1",
                 "/api/song/enhance/player/url/v1",
-                {"ids": f"[{sid}]", "level": level, "encodeType": "flac"},
+                {"ids": ids_expr, "level": level, "encodeType": "flac"},
             )
 
         if path == "/song/url":
-            sid = str(p.get("id") or "").strip()
+            raw_ids = str(p.get("id") or "").strip()
+            id_list = [part.strip() for part in raw_ids.split(",") if part.strip().isdigit()]
+            ids_expr = "[" + ",".join(id_list) + "]" if id_list else f"[{raw_ids}]"
             br = int(p.get("br") or 320000)
             return self._post_weapi(
                 "/weapi/song/enhance/player/url",
-                {"ids": f"[{sid}]", "br": br},
+                {"ids": ids_expr, "br": br},
             )
 
         if path == "/login/qr/key":

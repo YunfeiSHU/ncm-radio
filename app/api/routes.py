@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Annotated
 from pathlib import Path
 
@@ -9,18 +10,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import requests
 
+from app.adapters.audio_cache import AudioStreamCache, RangeNotSatisfiableError, parse_range_header
 from app.adapters.base import is_real_song_id
 from app.adapters.local_dir_adapter import AUDIO_SUFFIXES, LocalDirAdapter
 from app.adapters.ncm_adapter import NCMAdapter, NCMError
 from app.config import default_data_dir, is_mock_mode, project_path, save_user_config
 from app.db import Database
-from app.engine.profiler import UserProfiler
+from app.engine.profiler import UserProfiler, normalize_profile_overrides
 from app.engine.recommender import MusicRecommender
 from app.models import (
     CookieLoginRequest,
     FeedbackRequest,
     FeedbackResult,
     LibraryEntry,
+    ProfileOverrideRequest,
     ProfileSummary,
     RecommendedSong,
     SettingsPayload,
@@ -67,6 +70,14 @@ def _ncm_adapter(request: Request) -> NCMAdapter:
 
 def get_ncm_adapter(request: Request) -> NCMAdapter:
     return _ncm_adapter(request)
+
+
+def _audio_cache(request: Request) -> AudioStreamCache:
+    cache = getattr(request.app.state, "audio_cache", None)
+    if cache is None:
+        cache = AudioStreamCache(default_data_dir() / "data" / "audio_cache")
+        request.app.state.audio_cache = cache
+    return cache
 
 
 NcmDep = Annotated[NCMAdapter, Depends(get_ncm_adapter)]
@@ -129,11 +140,12 @@ def ncm_song_url(
     song_id: str,
     adapter: NcmDep,
     level: str = Query("exhigh", pattern="^(standard|higher|exhigh|lossless|hires)$"),
+    force_refresh: bool = Query(False),
 ) -> dict:
     """获取网易云歌曲的音频播放直链信息。"""
     if not is_real_song_id(song_id):
         raise HTTPException(status_code=400, detail="非真实网易云歌曲 ID")
-    return adapter.get_song_url(song_id, level=level)
+    return adapter.get_song_url(song_id, level=level, force_refresh=force_refresh)
 
 
 @router.get("/ncm/stream/{song_id}")
@@ -143,47 +155,63 @@ def ncm_stream_audio(
     adapter: NcmDep,
     level: str = Query("exhigh", pattern="^(standard|higher|exhigh|lossless|hires)$"),
 ) -> StreamingResponse:
-    """代理网易云音频流（支持 Range 拖动与浏览器/桌面小窗直接出声播放）。"""
+    """代理网易云音频流（内置渐进磁盘缓存与自动断点续传，支持 Range 拖动）。"""
     if not is_real_song_id(song_id):
         raise HTTPException(status_code=400, detail="非真实网易云歌曲 ID")
-    info = adapter.get_song_url(song_id, level=level)
-    if not info.get("ok") or not info.get("url"):
-        raise HTTPException(status_code=404, detail=info.get("message") or "无法获取音频流")
 
-    headers = {"User-Agent": "Mozilla/5.0"}
-    range_header = request.headers.get("range")
-    if range_header:
-        headers["Range"] = range_header
+    cache = _audio_cache(request)
+    job = cache.ensure_job(
+        song_id,
+        level,
+        lambda force_refresh=False: adapter.get_song_url(
+            song_id, level=level, force_refresh=force_refresh
+        ),
+    )
+    try:
+        job.wait_ready(timeout=20.0)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+
+    if job.not_found_message:
+        raise HTTPException(status_code=404, detail=job.not_found_message)
+    if job.error and job.downloaded == 0:
+        raise HTTPException(status_code=502, detail=job.error)
 
     try:
-        upstream = requests.get(info["url"], headers=headers, stream=True, timeout=15)
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail=f"拉取音频流失败：{exc}") from exc
+        byte_range = parse_range_header(request.headers.get("range"), job.total_size)
+    except RangeNotSatisfiableError as exc:
+        total_label = str(job.total_size) if job.total_size is not None else "*"
+        raise HTTPException(
+            status_code=416,
+            detail=str(exc),
+            headers={"Content-Range": f"bytes */{total_label}"},
+        ) from exc
 
-    if upstream.status_code >= 400:
-        upstream.close()
-        raise HTTPException(status_code=502, detail=f"上游音频返回异常：{upstream.status_code}")
+    response_headers: dict[str, str] = {"Accept-Ranges": "bytes"}
+    if job.free_trial:
+        response_headers["X-NCM-Free-Trial"] = "1"
+        if job.free_trial_end is not None:
+            response_headers["X-NCM-Free-Trial-End"] = str(job.free_trial_end)
 
-    response_headers: dict[str, str] = {}
-    for key in ("Content-Length", "Content-Range", "Accept-Ranges"):
-        val = upstream.headers.get(key)
-        if val:
-            response_headers[key] = val
-    response_headers.setdefault("Accept-Ranges", "bytes")
-    media_type = upstream.headers.get("Content-Type") or "audio/mpeg"
-
-    def iter_chunks():
-        try:
-            for chunk in upstream.iter_content(chunk_size=65536):
-                if chunk:
-                    yield chunk
-        finally:
-            upstream.close()
+    if byte_range is not None:
+        start, end = byte_range
+        status_code = 206
+        if end is not None and job.total_size is not None:
+            response_headers["Content-Range"] = f"bytes {start}-{end}/{job.total_size}"
+            response_headers["Content-Length"] = str(end - start + 1)
+        else:
+            response_headers["Content-Range"] = f"bytes {start}-*/*"
+    else:
+        start = 0
+        end = (job.total_size - 1) if job.total_size is not None else None
+        status_code = 200
+        if job.total_size is not None:
+            response_headers["Content-Length"] = str(job.total_size)
 
     return StreamingResponse(
-        iter_chunks(),
-        status_code=upstream.status_code,
-        media_type=media_type,
+        cache.iter_file_range(job, start, end),
+        status_code=status_code,
+        media_type=job.media_type,
         headers=response_headers,
     )
 
@@ -365,6 +393,29 @@ def get_profile(db: DbDep, profiler: ProfilerDep) -> ProfileSummary:
     return ProfileSummary(**summary)
 
 
+@router.post("/profile/override", response_model=ProfileSummary)
+def override_profile(
+    payload: ProfileOverrideRequest,
+    db: DbDep,
+    profiler: ProfilerDep,
+) -> ProfileSummary:
+    value = payload.value.strip()
+    overrides = normalize_profile_overrides(db.load_profile("profile_overrides", {}))
+    pin_key = "pin_tags" if payload.kind == "tag" else "pin_artists"
+    ban_key = "ban_tags" if payload.kind == "tag" else "ban_artists"
+
+    overrides[pin_key] = [v for v in overrides[pin_key] if v != value]
+    overrides[ban_key] = [v for v in overrides[ban_key] if v != value]
+    if payload.action == "pin":
+        overrides[pin_key].append(value)
+    elif payload.action == "ban":
+        overrides[ban_key].append(value)
+
+    db.save_profile("profile_overrides", overrides)
+    profiler.build_profile()
+    return ProfileSummary(**profiler.get_profile_summary())
+
+
 # ---------------------------------------------------------------------- 推荐
 def _fill_missing_covers(request: Request, songs: list[RecommendedSong], config: dict) -> list[RecommendedSong]:
     if str((config.get("data_source") or {}).get("mode", "")).lower() != "ncm":
@@ -381,6 +432,44 @@ def _fill_missing_covers(request: Request, songs: list[RecommendedSong], config:
     return songs
 
 
+def _recommend_playable_queue(
+    request: Request,
+    recommender: MusicRecommender,
+    config: dict,
+    track_type: str,
+    limit: int,
+    fetch_fn: Callable[[int, bool, set[str]], list[RecommendedSong]],
+) -> list[RecommendedSong]:
+    """在 NCM 模式下批量过滤掉仅试听片段或无直链歌曲，再记录最终展示的推荐历史。"""
+    mode = str((config.get("data_source") or {}).get("mode", "")).lower()
+    if mode != "ncm":
+        return fetch_fn(limit, True, set())
+
+    adapter = _ncm_adapter(request)
+    oversample = min(60, max(limit * 3, limit + 15))
+    playable: list[RecommendedSong] = []
+    seen_ids: set[str] = set()
+
+    for _ in range(3):
+        candidates = fetch_fn(oversample, False, seen_ids)
+        if not candidates:
+            break
+        seen_ids.update(song.song_id for song in candidates)
+        kept = adapter.filter_playable_songs(candidates, limit=limit - len(playable))
+        playable.extend(kept)
+        if len(playable) >= limit or len(candidates) < oversample:
+            break
+
+    final_songs = playable[:limit]
+    if final_songs:
+        if track_type == "collected":
+            recommender.db.update_last_recommended([item.song_id for item in final_songs])
+        else:
+            recommender._remember_discovery(final_songs)
+
+    return _fill_missing_covers(request, final_songs, config)
+
+
 @router.get("/recommend/collected", response_model=list[RecommendedSong])
 def recommend_collected(
     request: Request,
@@ -389,8 +478,19 @@ def recommend_collected(
     limit: int = Query(10, ge=1, le=50),
     mode: str = Query("heard", pattern="^(heard|rediscover|comfort)$"),
 ) -> list[RecommendedSong]:
-    songs = recommender.recommend_collected(limit=limit, mode=mode)
-    return _fill_missing_covers(request, songs, config)
+    return _recommend_playable_queue(
+        request,
+        recommender,
+        config,
+        "collected",
+        limit,
+        lambda lim, remember, exc: recommender.recommend_collected(
+            limit=lim,
+            mode=mode,
+            remember=remember,
+            exclude_ids=exc,
+        ),
+    )
 
 
 @router.get("/recommend/discovery", response_model=list[RecommendedSong])
@@ -401,8 +501,19 @@ def recommend_discovery(
     limit: int = Query(10, ge=1, le=50),
     explore_rate: float = Query(0.2, ge=0.0, le=1.0),
 ) -> list[RecommendedSong]:
-    songs = recommender.recommend_discovery(limit=limit, explore_rate=explore_rate)
-    return _fill_missing_covers(request, songs, config)
+    return _recommend_playable_queue(
+        request,
+        recommender,
+        config,
+        "discovery",
+        limit,
+        lambda lim, remember, exc: recommender.recommend_discovery(
+            limit=lim,
+            explore_rate=explore_rate,
+            remember=remember,
+            exclude_ids=exc,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------- 反馈
@@ -502,6 +613,7 @@ def stream_local_audio(song_id: str, db: DbDep, config: ConfigDep) -> FileRespon
 def get_settings(config: ConfigDep) -> dict:
     ds = config.get("data_source") or {}
     rec = config.get("recommend") or {}
+    raw_niche = rec.get("niche_bias")
     return {
         "mode": str(ds.get("mode", "mock")),
         "ncm_transport": str(ds.get("ncm_transport", "direct")),
@@ -509,6 +621,10 @@ def get_settings(config: ConfigDep) -> dict:
         "explore_rate": float(rec.get("explore_rate", 0.2)),
         "max_per_artist": int(rec.get("max_per_artist", 2)),
         "rediscover_min_age_days": int(rec.get("rediscover_min_age_days", 60)),
+        "preset": str(rec.get("preset") or "balanced"),
+        "artist_tag_balance": float(rec.get("artist_tag_balance", 0.5)),
+        "niche_bias": float(raw_niche) if raw_niche is not None else None,
+        "cloud_pool_ratio": float(rec.get("cloud_pool_ratio", 0.4)),
     }
 
 
@@ -528,6 +644,14 @@ def update_settings(payload: SettingsPayload, request: Request, config: ConfigDe
         rec_patch["max_per_artist"] = int(payload.max_per_artist)
     if payload.rediscover_min_age_days is not None:
         rec_patch["rediscover_min_age_days"] = int(payload.rediscover_min_age_days)
+    if payload.preset is not None:
+        rec_patch["preset"] = payload.preset
+    if payload.artist_tag_balance is not None:
+        rec_patch["artist_tag_balance"] = float(payload.artist_tag_balance)
+    if payload.niche_bias is not None:
+        rec_patch["niche_bias"] = float(payload.niche_bias)
+    if payload.cloud_pool_ratio is not None:
+        rec_patch["cloud_pool_ratio"] = float(payload.cloud_pool_ratio)
 
     patch: dict = {}
     if ds_patch:

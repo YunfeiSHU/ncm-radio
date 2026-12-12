@@ -41,6 +41,20 @@ def _clip01(value: float) -> float:
     return round(max(0.0, min(1.0, value)), 4)
 
 
+def normalize_profile_overrides(raw: Any) -> dict[str, list[str]]:
+    """规范化用户手动置顶/屏蔽的标签与歌手覆盖项。"""
+    src = raw if isinstance(raw, dict) else {}
+    result: dict[str, list[str]] = {}
+    for key in ("pin_tags", "ban_tags", "pin_artists", "ban_artists"):
+        items: list[str] = []
+        for val in src.get(key) or []:
+            text = str(val).strip()
+            if text and text not in items:
+                items.append(text)
+        result[key] = items
+    return result
+
+
 class UserProfiler:
     def __init__(self, db: Database, config: dict[str, Any] | None = None) -> None:
         self.db = db
@@ -147,6 +161,26 @@ class UserProfiler:
             weight -= DISLIKE_TAG_PENALTY * dislike_tag[tag]
             tag_weights[tag] = _clip01(weight)
 
+        # ------------------------- 手动脸谱覆盖 -------------------------
+        overrides = normalize_profile_overrides(self.db.load_profile("profile_overrides", {}))
+        for tag in overrides["pin_tags"]:
+            tag_weights[tag] = _clip01(max(tag_weights.get(tag, 0.0), 0.92))
+        for tag in overrides["ban_tags"]:
+            tag_weights[tag] = 0.0
+
+        for val in overrides["pin_artists"]:
+            matched_ids = [aid for aid, name in artist_names.items() if aid == val or name == val]
+            if not matched_ids:
+                artist_names.setdefault(val, val)
+                matched_ids = [val]
+            for aid in matched_ids:
+                artist_weights[aid] = _clip01(max(artist_weights.get(aid, 0.0), 0.92))
+
+        for val in overrides["ban_artists"]:
+            matched_ids = [aid for aid, name in artist_names.items() if aid == val or name == val]
+            for aid in matched_ids:
+                artist_weights[aid] = 0.0
+
         # ------------------------- 年代 / 热度 -------------------------
         total_decade = sum(decade_counts.values())
         decade_weights = (
@@ -213,6 +247,7 @@ class UserProfiler:
             "total_playlists": len(playlist_names),
             "total_plays": total_plays,
             "feedback_stats": dict(feedback_stats),
+            "overrides": overrides,
             "updated_at": now_iso(),
         }
 
@@ -229,6 +264,9 @@ class UserProfiler:
         artist_names: dict[str, str] = profile.get("artist_names") or {}
         artist_weights: dict[str, float] = profile.get("artist_weights") or {}
         tag_weights: dict[str, float] = profile.get("tag_weights") or {}
+        overrides = normalize_profile_overrides(
+            profile.get("overrides") or self.db.load_profile("profile_overrides", {})
+        )
 
         top_artists = [
             {"name": artist_names.get(artist_id, artist_id), "artist_id": artist_id, "weight": round(weight, 4)}
@@ -236,10 +274,21 @@ class UserProfiler:
                 :TOP_ARTISTS
             ]
         ]
+        present_artist_names = {item["name"] for item in top_artists}
+        for banned_artist in overrides["ban_artists"]:
+            if banned_artist not in present_artist_names:
+                top_artists.append({"name": banned_artist, "artist_id": banned_artist, "weight": 0.0})
+                present_artist_names.add(banned_artist)
+
         top_tags = [
             {"tag": tag, "weight": round(weight, 4)}
             for tag, weight in sorted(tag_weights.items(), key=lambda item: item[1], reverse=True)[:TOP_TAGS]
         ]
+        present_tags = {item["tag"] for item in top_tags}
+        for banned_tag in overrides["ban_tags"]:
+            if banned_tag not in present_tags:
+                top_tags.append({"tag": banned_tag, "weight": 0.0})
+                present_tags.add(banned_tag)
 
         top_artist_names = [item["name"] for item in top_artists[:3]]
         top_tag_names = [item["tag"] for item in top_tags[:3]]
@@ -270,6 +319,7 @@ class UserProfiler:
             "total_playlists": int(profile.get("total_playlists") or 0),
             "total_plays": int(profile.get("total_plays") or 0),
             "summary_text": summary_text,
+            "overrides": overrides,
             "updated_at": profile.get("updated_at"),
         }
 

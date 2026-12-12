@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.db import Database, reset_db_cache
 from app.main import create_app
+from app.models import LibraryEntry, Song
 from app.utils import dedupe_key
 
 
@@ -144,3 +145,125 @@ def test_invalid_feedback_action(client):
         json={"song_id": "x", "track_type": "discovery", "action": "explode"},
     )
     assert response.status_code == 422
+
+
+def test_profile_override_and_tuning_settings_persistence(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("NCM_DATA_DIR", str(tmp_path))
+    assert client.post("/api/sync").json()["ok"] is True
+
+    prof_before = client.get("/api/profile").json()
+    target_tag = prof_before["top_tags"][0]["tag"]
+
+    # 1. 置顶标签 -> overrides.pin_tags 包含该标签，权重 >= 0.92
+    pinned = client.post(
+        "/api/profile/override",
+        json={"kind": "tag", "value": target_tag, "action": "pin"},
+    ).json()
+    assert target_tag in pinned["overrides"]["pin_tags"]
+    pinned_entry = next(item for item in pinned["top_tags"] if item["tag"] == target_tag)
+    assert pinned_entry["weight"] >= 0.92
+
+    # 2. 屏蔽标签 -> overrides.ban_tags 包含该标签，权重归零且仍可找回恢复
+    banned = client.post(
+        "/api/profile/override",
+        json={"kind": "tag", "value": target_tag, "action": "ban"},
+    ).json()
+    assert target_tag in banned["overrides"]["ban_tags"]
+    assert target_tag not in banned["overrides"]["pin_tags"]
+    banned_entry = next(item for item in banned["top_tags"] if item["tag"] == target_tag)
+    assert banned_entry["weight"] == 0.0
+
+    # 3. 清除覆盖 -> 恢复自然权重
+    cleared = client.post(
+        "/api/profile/override",
+        json={"kind": "tag", "value": target_tag, "action": "clear"},
+    ).json()
+    assert target_tag not in cleared["overrides"]["ban_tags"]
+
+    # 4. 定制调参设置落库与读取
+    saved = client.post(
+        "/api/settings",
+        json={
+            "preset": "dig",
+            "explore_rate": 0.65,
+            "artist_tag_balance": 0.8,
+            "niche_bias": 0.85,
+            "cloud_pool_ratio": 0.55,
+        },
+    ).json()
+    assert saved["ok"] is True
+    assert saved["settings"]["preset"] == "dig"
+    assert saved["settings"]["artist_tag_balance"] == 0.8
+    assert saved["settings"]["niche_bias"] == 0.85
+    assert saved["settings"]["cloud_pool_ratio"] == 0.55
+
+    fetched = client.get("/api/settings").json()
+    assert fetched["preset"] == "dig"
+    assert fetched["explore_rate"] == 0.65
+    assert fetched["artist_tag_balance"] == 0.8
+    assert fetched["niche_bias"] == 0.85
+    assert fetched["cloud_pool_ratio"] == 0.55
+
+
+def test_ncm_recommend_filters_trial_songs_and_backfills_limit(tmp_path, config, monkeypatch):
+    reset_db_cache()
+    config["data_source"]["mode"] = "ncm"
+    config["data_source"]["session_file"] = str(tmp_path / "session.json")
+    database = Database(tmp_path / "ncm_filter.db")
+
+    # 构造 4 首收藏（其中 1 首仅试听）+ 5 首候选（其中 2 首仅试听）
+    songs = [
+        Song(song_id="100001", name="Fav Trial", artist_ids=["fa1"], artist_names=["FA1"], tags=["华语"], source="ncm_fav", cover_url="https://pic/1"),
+        Song(song_id="100002", name="Fav Full 1", artist_ids=["fa2"], artist_names=["FA2"], tags=["华语"], source="ncm_fav", cover_url="https://pic/2"),
+        Song(song_id="100003", name="Fav Full 2", artist_ids=["fa3"], artist_names=["FA3"], tags=["华语"], source="ncm_fav", cover_url="https://pic/3"),
+        Song(song_id="100004", name="Fav Full 3", artist_ids=["fa4"], artist_names=["FA4"], tags=["华语"], source="ncm_fav", cover_url="https://pic/4"),
+        Song(song_id="200001", name="Cand Trial 1", artist_ids=["ca1"], artist_names=["CA1"], tags=["华语"], popularity=99.0, source="ncm_candidate", cover_url="https://pic/5"),
+        Song(song_id="200002", name="Cand Trial 2", artist_ids=["ca2"], artist_names=["CA2"], tags=["华语"], popularity=95.0, source="ncm_candidate", cover_url="https://pic/6"),
+        Song(song_id="200003", name="Cand Full 1", artist_ids=["ca3"], artist_names=["CA3"], tags=["华语"], popularity=80.0, source="ncm_candidate", cover_url="https://pic/7"),
+        Song(song_id="200004", name="Cand Full 2", artist_ids=["ca4"], artist_names=["CA4"], tags=["华语"], popularity=75.0, source="ncm_candidate", cover_url="https://pic/8"),
+        Song(song_id="200005", name="Cand Full 3", artist_ids=["ca5"], artist_names=["CA5"], tags=["华语"], popularity=70.0, source="ncm_candidate", cover_url="https://pic/9"),
+    ]
+    database.upsert_songs(songs)
+    database.upsert_library_entries([
+        LibraryEntry(song_id="100001", is_favorite=True, play_count=50),
+        LibraryEntry(song_id="100002", is_favorite=True, play_count=10),
+        LibraryEntry(song_id="100003", is_favorite=True, play_count=9),
+        LibraryEntry(song_id="100004", is_favorite=True, play_count=8),
+    ])
+
+    app = create_app(db=database, config=config, auto_seed=False)
+    trial_ids = {"100001", "200001", "200002"}
+
+    with TestClient(app) as test_client:
+        adapter = test_client.app.state.ncm_adapter
+        if adapter is None:
+            from app.adapters.ncm_adapter import NCMAdapter
+
+            adapter = NCMAdapter(database, config)
+            test_client.app.state.ncm_adapter = adapter
+        monkeypatch.setattr(adapter, "_sleep", lambda: None)
+
+        def fake_request(path: str, params=None):
+            ids = [x.strip() for x in str((params or {}).get("id") or "").split(",") if x.strip()]
+            entries = []
+            for sid in ids:
+                if sid in trial_ids:
+                    entries.append({"id": int(sid), "url": f"https://cdn/{sid}_t.mp3", "freeTrialInfo": {"start": 0, "end": 30}, "br": 128000})
+                else:
+                    entries.append({"id": int(sid), "url": f"https://cdn/{sid}_full.mp3", "time": 210000, "level": "exhigh", "br": 320000})
+            return {"data": entries}
+
+        monkeypatch.setattr(adapter, "_request", fake_request)
+
+        collected = test_client.get("/api/recommend/collected", params={"limit": 3, "mode": "comfort"}).json()
+        assert [s["song_id"] for s in collected] == ["100002", "100003", "100004"]
+
+        discovery = test_client.get("/api/recommend/discovery", params={"limit": 3, "explore_rate": 0.0}).json()
+        assert {s["song_id"] for s in discovery} == {"200003", "200004", "200005"}
+
+        # 仅最终展示的完整歌曲被写入近期推荐记录，且试听歌曲被拉黑持久化
+        recent_disc = database.load_profile("recent_discovery", {}) or {}
+        assert set(recent_disc.keys()) == {"200003", "200004", "200005"}
+        assert trial_ids <= set((database.load_profile("trial_song_ids", {}) or {}).keys())
+
+    reset_db_cache()

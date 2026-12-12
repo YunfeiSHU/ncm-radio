@@ -189,3 +189,147 @@ def test_play_links(recommender):
     for item in recommender.recommend_discovery(limit=3):
         assert item.play_links.web.startswith("https://music.163.com/")
         assert "orpheus" in item.play_links.model_fields
+
+
+def test_cloud_pool_ratio_and_skip_decay(db, config):
+    db.upsert_song(
+        Song(
+            song_id="lib1",
+            name="Seed",
+            artist_ids=["a1"],
+            artist_names=["Artist 1"],
+            publish_year=2018,
+            tags=["CityPop"],
+            popularity=50.0,
+            source="ncm_fav",
+        )
+    )
+    db.upsert_library_entry(LibraryEntry(song_id="lib1", is_favorite=True, play_count=10))
+
+    db.upsert_songs([
+        Song(
+            song_id="c_cloud",
+            name="Cloud Track",
+            artist_ids=["c_a1"],
+            artist_names=["CA1"],
+            publish_year=2018,
+            tags=["CityPop"],
+            popularity=50.0,
+            source="ncm_candidate",
+            recall_channel="cloud_feed",
+        ),
+        Song(
+            song_id="c_pl",
+            name="Playlist Track",
+            artist_ids=["c_a2"],
+            artist_names=["CA2"],
+            publish_year=2018,
+            tags=["CityPop"],
+            popularity=50.0,
+            source="ncm_candidate",
+            recall_channel="simi_playlist",
+        ),
+    ])
+
+    profiler = UserProfiler(db, config)
+    profiler.build_profile()
+
+    config["recommend"]["cloud_pool_ratio"] = 0.95
+    rec_cloud = MusicRecommender(db, config, profiler=profiler, rng=random.Random(1))
+    assert rec_cloud.recommend_discovery(limit=2, explore_rate=0.0)[0].song_id == "c_cloud"
+
+    db.save_profile("recent_discovery", {})
+    config["recommend"]["cloud_pool_ratio"] = 0.0
+    rec_local = MusicRecommender(db, config, profiler=profiler, rng=random.Random(1))
+    assert rec_local.recommend_discovery(limit=2, explore_rate=0.0)[0].song_id == "c_pl"
+
+    # 短期 Skip 反馈对同歌手候选降权
+    db.save_profile("recent_discovery", {})
+    db.add_feedback("c_pl", "discovery", "skip")
+    after_skip = rec_local.recommend_discovery(limit=2, explore_rate=0.0)
+    assert after_skip[0].song_id == "c_cloud"
+
+
+def test_mmr_reranking_breaks_consecutive_same_tag_and_channel(db, config):
+    db.upsert_song(
+        Song(
+            song_id="lib_seed",
+            name="Lib Seed",
+            artist_ids=["la"],
+            artist_names=["LA"],
+            publish_year=2016,
+            tags=["CityPop", "后摇"],
+            popularity=50.0,
+            source="ncm_fav",
+        )
+    )
+    db.upsert_library_entry(LibraryEntry(song_id="lib_seed", is_favorite=True, play_count=10))
+
+    db.upsert_songs([
+        Song(
+            song_id="cand_a1",
+            name="CityPop One",
+            artist_ids=["x1"],
+            artist_names=["X1"],
+            publish_year=2016,
+            tags=["CityPop"],
+            popularity=50.0,
+            source="ncm_candidate",
+            recall_channel="simi_playlist",
+        ),
+        Song(
+            song_id="cand_a2",
+            name="CityPop Two",
+            artist_ids=["x2"],
+            artist_names=["X2"],
+            publish_year=2016,
+            tags=["CityPop"],
+            popularity=51.0,
+            source="ncm_candidate",
+            recall_channel="simi_playlist",
+        ),
+        Song(
+            song_id="cand_b1",
+            name="PostRock Contrast",
+            artist_ids=["x3"],
+            artist_names=["X3"],
+            publish_year=2016,
+            tags=["后摇"],
+            popularity=56.0,
+            source="ncm_candidate",
+            recall_channel="artist_extend",
+        ),
+    ])
+
+    profiler = UserProfiler(db, config)
+    profiler.build_profile()
+    rec = MusicRecommender(db, config, profiler=profiler, rng=random.Random(1))
+    picked = rec.recommend_discovery(limit=3, explore_rate=0.0)
+    # MMR 打散：第二位插入不同标签/通道的 cand_b1，避免 cand_a1 与 cand_a2 同质连播
+    assert [item.song_id for item in picked] == ["cand_a1", "cand_b1", "cand_a2"]
+
+
+def test_recommender_skips_persisted_trial_songs(db, config):
+    db.upsert_songs([
+        Song(song_id="lib_full", name="Lib Full", artist_ids=["a1"], artist_names=["A1"], source="ncm_fav"),
+        Song(song_id="lib_trial", name="Lib Trial", artist_ids=["a2"], artist_names=["A2"], source="ncm_fav"),
+        Song(song_id="cand_full", name="Cand Full", artist_ids=["c1"], artist_names=["C1"], tags=["华语"], source="ncm_candidate"),
+        Song(song_id="cand_trial", name="Cand Trial", artist_ids=["c2"], artist_names=["C2"], tags=["华语"], source="ncm_candidate"),
+    ])
+    db.upsert_library_entries([
+        LibraryEntry(song_id="lib_full", is_favorite=True, play_count=5),
+        LibraryEntry(song_id="lib_trial", is_favorite=True, play_count=50),
+    ])
+
+    now_stamp = datetime.now().isoformat(timespec="seconds")
+    db.save_profile("trial_song_ids", {"lib_trial": now_stamp, "cand_trial": now_stamp})
+
+    profiler = UserProfiler(db, config)
+    profiler.build_profile()
+    rec = MusicRecommender(db, config, profiler=profiler, rng=random.Random(1))
+
+    collected = rec.recommend_collected(limit=5, mode="comfort")
+    discovery = rec.recommend_discovery(limit=5, explore_rate=0.0)
+
+    assert [item.song_id for item in collected] == ["lib_full"]
+    assert [item.song_id for item in discovery] == ["cand_full"]

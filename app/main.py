@@ -62,9 +62,10 @@ def create_app(
     @app.get("/mini", include_in_schema=False)
     def mini() -> FileResponse:
         built = STATIC_DIR / "dist" / "index.html"
+        headers = {"Cache-Control": "no-store"}
         if built.is_file():
-            return FileResponse(built)
-        return FileResponse(STATIC_DIR / "mini.html")
+            return FileResponse(built, headers=headers)
+        return FileResponse(STATIC_DIR / "mini.html", headers=headers)
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():

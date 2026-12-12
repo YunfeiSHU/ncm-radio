@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
@@ -150,7 +151,7 @@ class DesktopApp:
         )
         s = self.settings
         self.window = webview.create_window(
-            APP_TITLE, f"{self.server.url}/mini", js_api=Bridge(self),
+            APP_TITLE, f"{self.server.url}/mini?t={int(time.time())}", js_api=Bridge(self),
             width=COMPACT_WIDTH, height=COMPACT_HEIGHT,
             x=s.get("x"), y=s.get("y"), min_size=(COMPACT_WIDTH, COMPACT_HEIGHT),
             frameless=True, easy_drag=False, resizable=False, shadow=True,

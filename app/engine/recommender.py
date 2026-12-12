@@ -10,7 +10,7 @@ import math
 import random
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.adapters.base import get_ncm_play_links
@@ -30,6 +30,7 @@ VALID_MODES = {"heard", "rediscover", "comfort"}
 TOP_K_TAG_VECTOR = 15
 RECENT_DISCOVERY_HOURS = 6.0
 RECENT_DISCOVERY_PENALTY = 0.2
+TRIAL_SONG_TTL_SECONDS = 7 * 86400
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -106,6 +107,9 @@ class MusicRecommender:
         self,
         limit: int = 10,
         mode: str = "rediscover",
+        *,
+        remember: bool = True,
+        exclude_ids: set[str] | None = None,
     ) -> list[RecommendedSong]:
         limit = max(0, int(limit))
         if limit == 0:
@@ -118,12 +122,14 @@ class MusicRecommender:
 
         library = self.db.get_library_songs()
         disliked = self.db.get_disliked_song_ids()
+        trial_ids = self._load_trial_song_ids()
+        excluded = disliked | trial_ids | (exclude_ids or set())
         profile = self._build_snapshot(library)
 
         fresh: list[dict[str, Any]] = []
         stale: list[dict[str, Any]] = []
         for song in library:
-            if song["song_id"] in disliked:
+            if song["song_id"] in excluded:
                 continue
             elapsed = hours_since(song.get("last_recommended_at"))
             if elapsed is not None and elapsed < recent_hours:
@@ -143,7 +149,8 @@ class MusicRecommender:
         for score, song, breakdown, _debug_scores in picked:
             results.append(self._to_recommended(song, "collected", score, breakdown, ""))
 
-        self.db.update_last_recommended([item.song_id for item in results])
+        if remember:
+            self.db.update_last_recommended([item.song_id for item in results])
         return results
 
     # ------------------------------------------------------------------ 轨道 B：未收藏发现
@@ -151,6 +158,9 @@ class MusicRecommender:
         self,
         limit: int = 10,
         explore_rate: float | None = None,
+        *,
+        remember: bool = True,
+        exclude_ids: set[str] | None = None,
     ) -> list[RecommendedSong]:
         limit = max(0, int(limit))
         if limit == 0:
@@ -171,22 +181,43 @@ class MusicRecommender:
                 w_pop / w_sum,
             )
 
+        raw_balance = recommend_cfg.get("artist_tag_balance")
+        if raw_balance is not None:
+            balance = _clamp(float(raw_balance))
+            ab_total = w_artist + w_tag
+            w_tag = ab_total * (0.2 + 0.6 * balance)
+            w_artist = ab_total - w_tag
+
         default_explore = float(recommend_cfg.get("explore_rate", 0.2))
         rate = _clamp(float(default_explore if explore_rate is None else explore_rate))
         max_per_artist = max(1, int(recommend_cfg.get("max_per_artist", 2)))
+        cloud_ratio = _clamp(float(recommend_cfg.get("cloud_pool_ratio", 0.4)))
 
         library = self.db.get_library_songs()
         profile = self._build_snapshot(library)
+        raw_niche = recommend_cfg.get("niche_bias")
+        target_pop_mu = (
+            0.35 * profile.pop_mu + 0.65 * (95.0 - _clamp(float(raw_niche)) * 75.0)
+            if raw_niche is not None
+            else profile.pop_mu
+        )
+        raw_overrides = self.db.load_profile("profile_overrides", {}) or {}
+        ban_tags = {str(t).strip() for t in (raw_overrides.get("ban_tags") or []) if str(t).strip()}
+        ban_artists = {str(a).strip() for a in (raw_overrides.get("ban_artists") or []) if str(a).strip()}
+        skip_artists, skip_tags = self._recent_skip_counts(window_hours=2.0)
+
         library_ids = {song["song_id"] for song in library}
         library_keys = {dedupe_key(song.get("name", ""), song.get("artist_names")) for song in library}
         disliked = self.db.get_disliked_song_ids()
+        trial_ids = self._load_trial_song_ids()
+        excluded = disliked | library_ids | trial_ids | (exclude_ids or set())
         recently_shown = self._load_recent_discovery()
 
         # 硬过滤 + 跨版本去重（同一标准化歌名 + 歌手只保留高分版本）
         best_by_key: dict[str, tuple[float, dict[str, Any], ScoreBreakdown, dict[str, Any]]] = {}
         for song in self.db.get_candidate_songs():
             song_id = song["song_id"]
-            if song_id in disliked or song_id in library_ids:
+            if song_id in excluded:
                 continue
             key = dedupe_key(song.get("name", ""), song.get("artist_names"))
             if key in library_keys:
@@ -195,7 +226,7 @@ class MusicRecommender:
             artist_sim = self._artist_similarity(song, profile.artist_weights)
             tag_sim, matched_tags = self._tag_cosine_similarity(song, profile)
             decade_sim, decade = self._decade_similarity(song, profile)
-            pop_sim = self._popularity_similarity(song, profile.pop_mu, profile.pop_sigma)
+            pop_sim = self._popularity_similarity(song, target_pop_mu, profile.pop_sigma)
             exploration = self.rng.random()
 
             base = (
@@ -205,6 +236,24 @@ class MusicRecommender:
                 + w_pop * pop_sim
             )
             score = (1.0 - rate) * base + rate * exploration
+
+            channel = str(song.get("recall_channel") or "").strip()
+            if channel == "cloud_feed":
+                score += 0.16 * cloud_ratio
+            elif channel in ("simi_playlist", "simi_song", "artist_extend"):
+                score += 0.16 * (1.0 - cloud_ratio) * 0.5
+
+            song_tags = {str(t).strip() for t in (song.get("tags") or []) if str(t).strip()}
+            song_artists = {str(a).strip() for a in (song.get("artist_names") or []) + (song.get("artist_ids") or []) if str(a).strip()}
+            if (ban_tags & song_tags) or (ban_artists & song_artists):
+                score *= 0.18
+
+            if skip_artists or skip_tags:
+                artist_hits = max((skip_artists.get(aid, 0) for aid in song.get("artist_ids") or []), default=0)
+                tag_hits = min(2, sum(skip_tags.get(t, 0) for t in song_tags))
+                total_hits = artist_hits + 0.5 * tag_hits
+                if total_hits > 0:
+                    score *= 0.65 ** min(3.0, total_hits)
 
             stamp = recently_shown.get(song_id)
             elapsed = hours_since(stamp)
@@ -253,7 +302,8 @@ class MusicRecommender:
         for score, song, breakdown, _debug_scores in picked:
             results.append(self._to_recommended(song, "discovery", score, breakdown, ""))
 
-        self._remember_discovery(results)
+        if remember:
+            self._remember_discovery(results)
         return results
 
     # ------------------------------------------------------------------ 打分细节
@@ -373,6 +423,28 @@ class MusicRecommender:
         z = (popularity - pop_mu) / pop_sigma
         return math.exp(-0.5 * z * z)
 
+    def _recent_skip_counts(self, window_hours: float = 2.0) -> tuple[Counter[str], Counter[str]]:
+        """统计近期会话窗口内被跳过的歌手与标签频次，用于短期衰减。"""
+        cutoff = (datetime.now() - timedelta(hours=window_hours)).isoformat(timespec="seconds")
+        events = self.db.get_feedback_events(since=cutoff)
+        skipped_ids = [str(ev.get("song_id") or "") for ev in events if ev.get("action") == "skip" and ev.get("song_id")]
+        if not skipped_ids:
+            return Counter(), Counter()
+        songs_by_id = {row["song_id"]: row for row in self.db.get_songs(list(dict.fromkeys(skipped_ids)))}
+        skip_artists: Counter[str] = Counter()
+        skip_tags: Counter[str] = Counter()
+        for sid in skipped_ids:
+            song = songs_by_id.get(sid)
+            if not song:
+                continue
+            for aid in song.get("artist_ids") or []:
+                skip_artists[str(aid)] += 1
+            for tag in song.get("tags") or []:
+                cleaned = str(tag).strip()
+                if cleaned:
+                    skip_tags[cleaned] += 1
+        return skip_artists, skip_tags
+
     # ------------------------------------------------------------------ 多样性重排
     @staticmethod
     def _artist_key(song: dict[str, Any]) -> str:
@@ -382,23 +454,55 @@ class MusicRecommender:
         names = song.get("artist_names") or []
         return str(names[0]) if names else "unknown"
 
+    @staticmethod
+    def _pair_redundancy(cand_song: dict[str, Any], prev_song: dict[str, Any]) -> float:
+        penalty = 0.0
+        cand_tags = {str(t).strip() for t in (cand_song.get("tags") or []) if str(t).strip()}
+        prev_tags = {str(t).strip() for t in (prev_song.get("tags") or []) if str(t).strip()}
+        if cand_tags and prev_tags and (cand_tags & prev_tags):
+            penalty += 0.5
+        cand_ch = str(cand_song.get("recall_channel") or "").strip()
+        prev_ch = str(prev_song.get("recall_channel") or "").strip()
+        if cand_ch and cand_ch == prev_ch:
+            penalty += 0.35
+        return penalty
+
     @classmethod
     def _diversify(
         cls,
         scored: list[tuple[float, dict[str, Any], ScoreBreakdown, dict[str, Any]]],
         limit: int,
         max_per_artist: int,
+        mmr_lambda: float = 0.22,
     ) -> list[tuple[float, dict[str, Any], ScoreBreakdown, dict[str, Any]]]:
+        if not scored or limit <= 0:
+            return []
+        remaining = list(scored)
         picked: list[tuple[float, dict[str, Any], ScoreBreakdown, dict[str, Any]]] = []
         counts: Counter[str] = Counter()
-        for item in scored:
-            artist = cls._artist_key(item[1])
-            if counts[artist] >= max_per_artist:
-                continue
-            counts[artist] += 1
-            picked.append(item)
-            if len(picked) >= limit:
+
+        while remaining and len(picked) < limit:
+            best_idx: int | None = None
+            best_mmr = -1e9
+            for idx, item in enumerate(remaining):
+                artist = cls._artist_key(item[1])
+                if counts[artist] >= max_per_artist:
+                    continue
+                if not picked or mmr_lambda <= 0:
+                    best_idx = idx
+                    break
+                redundancy = cls._pair_redundancy(item[1], picked[-1][1])
+                if len(picked) >= 2:
+                    redundancy += 0.25 * cls._pair_redundancy(item[1], picked[-2][1])
+                mmr_score = item[0] - mmr_lambda * redundancy
+                if mmr_score > best_mmr:
+                    best_mmr = mmr_score
+                    best_idx = idx
+            if best_idx is None:
                 break
+            chosen = remaining.pop(best_idx)
+            counts[cls._artist_key(chosen[1])] += 1
+            picked.append(chosen)
         return picked
 
     @classmethod
@@ -422,7 +526,24 @@ class MusicRecommender:
                     return picked
         return picked
 
-    # ------------------------------------------------------------------ 近期发现记录
+    # ------------------------------------------------------------------ 近期发现与试听过滤记录
+    def _load_trial_song_ids(self) -> set[str]:
+        raw = self.db.load_profile("trial_song_ids", {})
+        if not isinstance(raw, dict):
+            return set()
+        cutoff = datetime.now().timestamp() - TRIAL_SONG_TTL_SECONDS
+        active: set[str] = set()
+        for sid, stamp in raw.items():
+            sid_str = str(sid).strip()
+            if not sid_str:
+                continue
+            try:
+                if datetime.fromisoformat(str(stamp)).timestamp() >= cutoff:
+                    active.add(sid_str)
+            except (TypeError, ValueError):
+                continue
+        return active
+
     def _load_recent_discovery(self) -> dict[str, str]:
         value = self.db.load_profile("recent_discovery", {})
         return value if isinstance(value, dict) else {}
@@ -471,6 +592,7 @@ class MusicRecommender:
             tags=song.get("tags") or [],
             popularity=float(song.get("popularity") or 0),
             source=song.get("source", ""),
+            recall_channel=str(song.get("recall_channel") or ""),
             local_path=song.get("local_path"),
             cover_url=song.get("cover_url") or "",
             is_favorite=bool(song.get("is_favorite")),

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
-from app.adapters.ncm_adapter import NCMAdapter, extract_uid, normalize_cookie_string
+from app.adapters.ncm_adapter import NCMAdapter, NCMError, extract_uid, normalize_cookie_string
+from app.adapters.ncm_client import NcmWebClient
 from app.config import ROOT_DIR
 
 
@@ -218,3 +220,249 @@ def test_sync_feedback_cookie_and_uid_fallback(db, config, tmp_path, monkeypatch
         ("/song/like", {"id": "1001", "like": "false"}),
         ("/fm_trash", {"id": "1002"}),
     ]
+
+
+def test_sync_absorbs_subscribed_playlist_tags_and_candidates(db, config, tmp_path, monkeypatch):
+    config["data_source"]["mode"] = "ncm"
+    config["data_source"]["session_file"] = str(tmp_path / "session.json")
+    adapter = NCMAdapter(db, config)
+    monkeypatch.setattr(adapter, "_sleep", lambda: None)
+
+    def fake_get(path: str, params=None):
+        params = params or {}
+        if path == "/login/status":
+            return {"data": {"profile": {"userId": 12345, "nickname": "Tester"}}}
+        if path == "/likelist":
+            return {"ids": [101]}
+        if path == "/user/playlist":
+            return {
+                "playlist": [
+                    {"id": 900, "name": "我喜欢的音乐", "specialType": 5, "creator": {"userId": 12345}},
+                    {
+                        "id": 950,
+                        "name": "他人精选CityPop",
+                        "specialType": 0,
+                        "creator": {"userId": 99999},
+                        "tags": ["CityPop", "复古"],
+                    },
+                ]
+            }
+        if path == "/playlist/detail":
+            return {"playlist": {"trackIds": [{"id": 101, "at": 1672531200000}]}}
+        if path == "/song/detail":
+            return {"songs": [_track(101, "Fav Song", 1, "Artist A")]}
+        if path == "/playlist/track/all" and params.get("id") == 950:
+            return {
+                "songs": [
+                    _track(101, "Fav Song", 1, "Artist A"),
+                    _track(951, "Sub Cand", 9, "Artist Sub"),
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(adapter, "_get", fake_get)
+    res = adapter.sync_user_library()
+
+    assert res["favorites"] == 1
+    assert res["playlists"] == 0
+    assert db.get_song("101")["tags"] == ["CityPop", "复古"]
+    sub_cand = db.get_song("951")
+    assert sub_cand is not None
+    assert sub_cand["source"] == "ncm_candidate"
+    assert sub_cand["recall_channel"] == "simi_playlist"
+    assert sub_cand["tags"] == ["CityPop", "复古"]
+    assert db.get_library_entry("951") is None
+
+
+def test_fetch_candidates_multichannel_wiki_lyric_and_uid_downgrade(db, config, tmp_path, monkeypatch):
+    config["data_source"]["mode"] = "ncm"
+    config["data_source"]["session_file"] = str(tmp_path / "session.json")
+    adapter = NCMAdapter(db, config)
+    monkeypatch.setattr(adapter, "_sleep", lambda: None)
+
+    seen_paths: list[str] = []
+
+    def fake_get(path: str, params=None):
+        params = params or {}
+        seen_paths.append(path)
+        if path == "/recommend/songs":
+            return {"data": {"dailySongs": [_track(3001, "Daily Track", 31, "Daily Artist")]}}
+        if path == "/personal_fm":
+            return {"data": [_track(3002, "FM Instrumental", 32, "FM Artist")]}
+        if path == "/simi/song":
+            return {"songs": [_track(3003, "Simi Track", 33, "Simi Artist")]}
+        if path == "/simi/playlist":
+            return {"playlists": [{"id": 8801, "tags": ["深夜", "氛围"]}]}
+        if path == "/playlist/track/all" and str(params.get("id")) == "8801":
+            return {"songs": [_track(3004, "Cooccur Track", 34, "Co Artist")]}
+        if path == "/simi/artist":
+            return {"artists": [{"id": 55, "name": "Similar Artist"}]}
+        if path == "/artist/top/song":
+            aid = str(params.get("id"))
+            if aid == "55":
+                return {"songs": [_track(3005, "Simi Artist Song", 55, "Similar Artist")]}
+            return {"songs": [_track(3006, "Seed Artist Song", 10, "Seed Artist")]}
+        if path == "/song/wiki/summary":
+            if str(params.get("id")) == "3001":
+                return {
+                    "data": {
+                        "blocks": [
+                            {
+                                "code": "SONG_PLAY_STYLE_TAG",
+                                "creatives": [
+                                    {"uiElement": {"mainTitle": {"title": "独立摇滚"}}},
+                                    {"resources": [{"uiElement": {"mainTitle": {"title": "日语"}}}]},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            return {"data": {"blocks": []}}
+        if path == "/lyric" and str(params.get("id")) == "3002":
+            return {"nolyric": True}
+        return {}
+
+    monkeypatch.setattr(adapter, "_get", fake_get)
+
+    # Cookie 模式：拉齐 4 路召回并补全百科曲风 + 纯音乐标签
+    adapter.user = {"user_id": "123", "nickname": "CookieUser", "auth_mode": "cookie"}
+    adapter.http.cookies.set("MUSIC_U", "valid_cookie")
+    added = adapter.fetch_discovery_candidates(["100"], ["10"], limit=50)
+    assert added == 6
+
+    assert db.get_song("3001")["recall_channel"] == "cloud_feed"
+    assert set(db.get_song("3001")["tags"]) >= {"独立摇滚", "日语"}
+    assert db.get_song("3002")["recall_channel"] == "cloud_feed"
+    assert "纯音乐" in db.get_song("3002")["tags"]
+    assert db.get_song("3003")["recall_channel"] == "simi_song"
+    assert db.get_song("3004")["recall_channel"] == "simi_playlist"
+    assert db.get_song("3004")["tags"] == ["深夜", "氛围"]
+    assert db.get_song("3005")["recall_channel"] == "artist_extend"
+
+    # 二次调用 enrich_song_tags 命中已补全缓存，不再发起请求
+    seen_paths.clear()
+    assert adapter.enrich_song_tags(["3001", "3002"], max_fetch=10) == 0
+    assert seen_paths == []
+
+    # UID 模式：自动跳过需要 Cookie 的日推与私人 FM
+    seen_paths.clear()
+    adapter.user = {"user_id": "123", "nickname": "UIDUser", "auth_mode": "uid"}
+    adapter.http.cookies.clear()
+    adapter.fetch_discovery_candidates(["100"], ["10"], limit=50)
+    assert "/recommend/songs" not in seen_paths
+    assert "/personal_fm" not in seen_paths
+
+
+def test_ncm_client_formats_batch_ids(monkeypatch):
+    import requests
+
+    client = NcmWebClient(requests.Session(), timeout=5)
+    captured: list[tuple[str, dict]] = []
+
+    def fake_eapi(eapi_path: str, api_path: str, payload: dict):
+        captured.append((eapi_path, payload))
+        return {"code": 200, "data": []}
+
+    def fake_weapi(path: str, payload: dict):
+        captured.append((path, payload))
+        return {"code": 200, "data": []}
+
+    monkeypatch.setattr(client, "_post_eapi", fake_eapi)
+    monkeypatch.setattr(client, "_post_weapi", fake_weapi)
+
+    client.call("/song/url/v1", {"id": "101, 102, 103", "level": "exhigh"})
+    client.call("/song/url", {"id": "201,202", "br": 128000})
+
+    assert captured[0][1]["ids"] == "[101,102,103]"
+    assert captured[1][1]["ids"] == "[201,202]"
+    assert captured[1][1]["br"] == 128000
+
+
+def test_filter_playable_songs_excludes_trials_rescues_standard_and_resets_on_rebind(
+    db, config, tmp_path, monkeypatch
+):
+    config["data_source"]["mode"] = "ncm"
+    config["data_source"]["session_file"] = str(tmp_path / "session.json")
+    adapter = NCMAdapter(db, config)
+    monkeypatch.setattr(adapter, "_sleep", lambda: None)
+
+    def _cand(sid: str, duration_ms: int = 240_000):
+        return SimpleNamespace(song_id=sid, duration_ms=duration_ms, local_path=None)
+
+    songs = [
+        _cand("1001"),  # freeTrialInfo（标准音质也仍是试听）-> 过滤
+        _cand("1002"),  # 无直链 -> 过滤
+        _cand("1003"),  # 无 freeTrialInfo，但时长 240s 返回 30s 片段 -> 过滤
+        _cand("1004"),  # exhigh 试听，标准音质完整 -> 降级保留并写入缓存
+        _cand("1005"),  # exhigh 完整直链 -> 保留
+    ]
+
+    calls: list[tuple[str, dict]] = []
+
+    def fake_request(path: str, params=None):
+        params = params or {}
+        calls.append((path, dict(params)))
+        ids = [x.strip() for x in str(params.get("id") or "").split(",") if x.strip()]
+        level = params.get("level")
+        if path == "/song/url/v1" and level == "exhigh":
+            return {
+                "data": [
+                    {"id": 1001, "url": "https://cdn/1001_t.mp3", "freeTrialInfo": {"start": 0, "end": 30}, "br": 128000},
+                    {"id": 1002, "url": None, "br": 0},
+                    {"id": 1003, "url": "https://cdn/1003_clip.mp3", "time": 30000, "br": 128000},
+                    {"id": 1004, "url": "https://cdn/1004_t.mp3", "freeTrialInfo": {"start": 0, "end": 30}, "br": 320000},
+                    {"id": 1005, "url": "https://cdn/1005_full.mp3", "time": 240000, "level": "exhigh", "br": 320000},
+                ]
+            }
+        if path == "/song/url/v1" and level == "standard":
+            return {
+                "data": [
+                    {"id": 1001, "url": "https://cdn/1001_t.mp3", "freeTrialInfo": {"start": 0, "end": 30}, "br": 128000},
+                    {"id": 1002, "url": "", "br": 0},
+                    {"id": 1003, "url": "https://cdn/1003_clip.mp3", "time": 30000, "br": 128000},
+                    {"id": 1004, "url": "https://cdn/1004_std.mp3", "time": 240000, "level": "standard", "br": 128000},
+                ]
+            }
+        if path == "/song/url":
+            return {
+                "data": [
+                    {"id": int(sid), "url": None, "br": 0}
+                    for sid in ids
+                ]
+            }
+        return {"data": []}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+
+    kept = adapter.filter_playable_songs(songs, limit=5)
+    assert [s.song_id for s in kept] == ["1004", "1005"]
+
+    # 降级救回的 1004 已写入 _url_cache，且不可播的 1001/1002/1003 已持久化
+    assert adapter.get_song_url("1004")["url"] == "https://cdn/1004_std.mp3"
+    trial_ids = set((db.load_profile("trial_song_ids", {}) or {}).keys())
+    assert trial_ids == {"1001", "1002", "1003"}
+
+    # 二次调用时 1001/1002/1003 直接走持久化黑名单，不再请求远端；1004/1005 命中 _url_cache
+    calls.clear()
+    kept_again = adapter.filter_playable_songs(songs, limit=5)
+    assert [s.song_id for s in kept_again] == ["1004", "1005"]
+    assert calls == []
+
+    # 瞬时网络异常时 fail-open，不会误标黑新曲
+    calls.clear()
+    monkeypatch.setattr(adapter, "_request", lambda path, params=None: (_ for _ in ()).throw(NCMError("timeout")))
+    net_err_songs = [_cand("2001"), _cand("2002")]
+    assert [s.song_id for s in adapter.filter_playable_songs(net_err_songs, limit=2)] == ["2001", "2002"]
+    assert "2001" not in (db.load_profile("trial_song_ids", {}) or {})
+
+    # 切换 Cookie / UID 时清空 trial_song_ids，方便 VIP 账号立即解锁
+    monkeypatch.setattr(
+        adapter,
+        "_get",
+        lambda path, params=None: {"data": {"profile": {"userId": 777, "nickname": "VIPUser"}}}
+        if path == "/login/status"
+        else {},
+    )
+    login_res = adapter.login_with_cookie("MUSIC_U=vip_token")
+    assert login_res["logged_in"] is True
+    assert db.load_profile("trial_song_ids", {}) == {}

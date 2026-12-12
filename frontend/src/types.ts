@@ -30,10 +30,40 @@ export interface NcmAccountStatus {
   message?: string;
 }
 
+export type PresetKey = "comfort" | "balanced" | "dig" | "retro" | "custom";
+
 export interface SettingsInfo {
   mode: "ncm" | "local_dir" | "mock";
   local_music_dir: string;
   explore_rate: number;
+  preset?: PresetKey;
+  artist_tag_balance?: number;
+  niche_bias?: number | null;
+  cloud_pool_ratio?: number;
+}
+
+export interface ProfileOverrides {
+  pin_tags: string[];
+  ban_tags: string[];
+  pin_artists: string[];
+  ban_artists: string[];
+}
+
+export interface ProfileSummary {
+  top_artists: Array<{ name: string; artist_id: string; weight: number }>;
+  top_tags: Array<{ tag: string; weight: number }>;
+  decade_weights: Record<string, number>;
+  popularity_pref: {
+    mean: number;
+    std: number;
+    niche_index: number;
+    label: string;
+  };
+  total_collected: number;
+  total_playlists: number;
+  total_plays: number;
+  summary_text: string;
+  overrides: ProfileOverrides;
 }
 
 export interface FeedbackResponse {

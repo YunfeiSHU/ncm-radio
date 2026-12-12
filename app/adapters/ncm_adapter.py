@@ -11,11 +11,13 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from datetime import datetime
 import json
 import random
 import re
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +34,13 @@ from app.utils import dedupe_key, now_iso
 CHUNK = 500
 SIMILAR_SONG_SEEDS = 8
 TOP_ARTIST_SEEDS = 5
+MAX_SUBSCRIBED_PLAYLISTS = 15
+MAX_SUBSCRIBED_CANDIDATES = 120
+TRIAL_SONG_TTL_SECONDS = 7 * 86400
+MAX_TRIAL_SONG_CACHE = 5000
+
+_TIMESTAMP_RE = re.compile(r"\[[^\]]+\]")
+_LRC_META_WORDS = ("作词", "作曲", "编曲", "制作人", "混音", "母带", "纯音乐")
 
 _COOKIE_ATTRS = {"path", "domain", "expires", "max-age", "httponly", "secure", "samesite", "priority"}
 _UID_LINK_RE = re.compile(r"[?&]id=(\d{5,15})")
@@ -69,7 +78,77 @@ class NCMError(RuntimeError):
     """网易云接口调用失败。"""
 
 
-def _song_from_track(track: dict[str, Any], source: str, tags: list[str] | None = None) -> Song:
+def _extract_wiki_tags(data: dict[str, Any] | None) -> list[str]:
+    """从网易云音乐百科响应中提取曲风/语种/情绪短标签。"""
+    if not isinstance(data, dict):
+        return []
+    found: list[str] = []
+
+    def _push(raw: Any) -> None:
+        text = str(raw or "").strip()
+        if not text or len(text) > 12 or text.isdigit() or "\n" in text:
+            return
+        if text not in found:
+            found.append(text)
+
+    root = data.get("data") if isinstance(data.get("data"), dict) else data
+    for key in ("tags", "styles", "genres"):
+        val = root.get(key)
+        if isinstance(val, list):
+            for item in val:
+                _push(item.get("name") if isinstance(item, dict) else item)
+
+    for block in root.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        code = str(block.get("code") or "").upper()
+        title = str(((block.get("uiElement") or {}).get("mainTitle") or {}).get("title") or "")
+        if code and not any(k in code for k in ("STYLE", "TAG", "GENRE", "LANG", "MOOD", "REC")):
+            if title and not any(k in title for k in ("曲风", "风格", "语种", "流派", "标签")):
+                continue
+        for creative in block.get("creatives") or []:
+            if not isinstance(creative, dict):
+                continue
+            ui = creative.get("uiElement") or {}
+            _push((ui.get("mainTitle") or {}).get("title"))
+            for text_link in ui.get("textLinks") or []:
+                if isinstance(text_link, dict):
+                    _push(text_link.get("text"))
+            for res in creative.get("resources") or []:
+                if isinstance(res, dict):
+                    res_ui = res.get("uiElement") or {}
+                    _push((res_ui.get("mainTitle") or {}).get("title"))
+    return found[:6]
+
+
+def _is_instrumental_lyric(data: dict[str, Any] | None) -> bool:
+    """结合歌词响应辅助判定是否纯音乐。"""
+    if not isinstance(data, dict):
+        return False
+    if data.get("nolyric"):
+        return True
+    lrc_raw = str(((data.get("lrc") or {}).get("lyric")) or "").strip()
+    if not lrc_raw:
+        return False
+    if "纯音乐" in lrc_raw:
+        return True
+    sung_lines = 0
+    for line in lrc_raw.splitlines():
+        cleaned = _TIMESTAMP_RE.sub("", line).strip()
+        if not cleaned:
+            continue
+        if any(word in cleaned for word in _LRC_META_WORDS):
+            continue
+        sung_lines += 1
+    return sung_lines == 0
+
+
+def _song_from_track(
+    track: dict[str, Any],
+    source: str,
+    tags: list[str] | None = None,
+    recall_channel: str = "",
+) -> Song:
     """把网易云 track / song 对象规范化为 Song。"""
     album = track.get("al") or track.get("album") or {}
     artists = track.get("ar") or track.get("artists") or []
@@ -101,6 +180,7 @@ def _song_from_track(track: dict[str, Any], source: str, tags: list[str] | None 
         tags=tag_list,
         popularity=float(track.get("pop") or 0),
         source=source,  # type: ignore[arg-type]
+        recall_channel=recall_channel,
         cover_url=pic_url,
         updated_at=now_iso(),
     )
@@ -165,6 +245,13 @@ class NCMAdapter(BaseMusicAdapter):
             data = self._request(path, params)
             return data
         except NCMError:
+            return None
+
+    def _safe_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """可选增强接口请求：走 _get 便于测试桩拦截，异常时静默降级返回 None。"""
+        try:
+            return self._get(path, params)
+        except Exception:
             return None
 
     # ------------------------------------------------------------------ 登录 / 账号绑定
@@ -311,6 +398,7 @@ class NCMAdapter(BaseMusicAdapter):
         status = self.login_status()
         if status.get("logged_in") and status.get("auth_mode") == "cookie":
             self._save_session()
+            self.clear_trial_song_ids()
             return status
 
         # 校验失败时恢复原状态，避免覆盖可用会话
@@ -355,6 +443,7 @@ class NCMAdapter(BaseMusicAdapter):
         self.http.cookies.clear()
         self.user = {"user_id": str(uid), "nickname": nickname, "auth_mode": "uid"}
         self._save_session()
+        self.clear_trial_song_ids()
         return {
             "logged_in": True,
             "auth_mode": "uid",
@@ -391,6 +480,7 @@ class NCMAdapter(BaseMusicAdapter):
         if code == 803:
             cookie = (data or {}).get("cookie", "")
             self._save_session(cookie)
+            self.clear_trial_song_ids()
             status = self.login_status()
             return {"code": 803, "message": "登录成功", **status, "logged_in": status.get("logged_in", True)}
         if code == 800:
@@ -482,11 +572,14 @@ class NCMAdapter(BaseMusicAdapter):
         playlist_map: dict[str, set[str]] = {}
         playlist_tracks: dict[str, dict[str, Any]] = {}
         playlist_song_tags: dict[str, list[str]] = {}
+        subscribed_playlists: list[dict[str, Any]] = []
         for playlist in playlists:
             if playlist.get("specialType") == 5:  # 我喜欢的音乐，已单独处理
                 continue
             if str((playlist.get("creator") or {}).get("userId")) != str(uid):
-                continue  # 只同步自建歌单
+                if playlist.get("tags") and playlist.get("id"):
+                    subscribed_playlists.append(playlist)
+                continue
             playlist_id = playlist.get("id")
             name = playlist.get("name", "")
             track_data = self._get("/playlist/track/all", {"id": playlist_id, "limit": 1000})
@@ -505,6 +598,35 @@ class NCMAdapter(BaseMusicAdapter):
                         merged_tags.append(tag)
             result["playlists"] += 1
 
+        # 维度 2：吸收用户收藏的他人精选歌单标签（不污染红心收藏数，未收藏曲目进入候选池）
+        subscribed_candidates: dict[str, dict[str, Any]] = {}
+        for playlist in subscribed_playlists[:MAX_SUBSCRIBED_PLAYLISTS]:
+            playlist_id = playlist.get("id")
+            tags = [str(tag).strip() for tag in (playlist.get("tags") or []) if str(tag).strip()]
+            if not playlist_id or not tags:
+                continue
+            track_data = self._safe_get("/playlist/track/all", {"id": playlist_id, "limit": 200})
+            for track in (track_data or {}).get("songs") or []:
+                if track.get("id") is None:
+                    continue
+                sid = str(track["id"])
+                if sid in liked_id_set or sid in playlist_tracks:
+                    merged_tags = playlist_song_tags.setdefault(sid, [])
+                    for tag in tags:
+                        if tag not in merged_tags:
+                            merged_tags.append(tag)
+                elif len(subscribed_candidates) < MAX_SUBSCRIBED_CANDIDATES:
+                    existing_cand = subscribed_candidates.get(sid)
+                    if existing_cand is None:
+                        subscribed_candidates[sid] = _song_from_track(
+                            track, "ncm_candidate", tags=tags, recall_channel="simi_playlist"
+                        ).model_dump()
+                    else:
+                        cand_tags = existing_cand.setdefault("tags", [])
+                        for tag in tags:
+                            if tag not in cand_tags:
+                                cand_tags.append(tag)
+
         if playlist_tracks:
             self.db.upsert_songs(
                 [
@@ -516,6 +638,15 @@ class NCMAdapter(BaseMusicAdapter):
                     for sid, track in playlist_tracks.items()
                 ]
             )
+        fav_only_tags = {
+            sid: tags
+            for sid, tags in playlist_song_tags.items()
+            if sid in liked_id_set and sid not in playlist_tracks and tags
+        }
+        if fav_only_tags:
+            self.db.update_song_tags(fav_only_tags)
+        if subscribed_candidates:
+            self.db.upsert_songs(list(subscribed_candidates.values()))
         if playlist_map:
             self.db.upsert_library_entries(
                 [
@@ -548,6 +679,13 @@ class NCMAdapter(BaseMusicAdapter):
                 ]
             )
             result["play_counts"] = len(play_counts)
+
+        # 维度 1：为缺少标签的收藏歌曲补全曲风百科/纯音乐标签
+        if liked_ids:
+            try:
+                self.enrich_song_tags(liked_ids, max_fetch=25)
+            except Exception:
+                pass
 
         self.db.set_sync_time()
         return result
@@ -589,14 +727,65 @@ class NCMAdapter(BaseMusicAdapter):
             self.db.update_cover_urls(updates)
         return found
 
+    def enrich_song_tags(self, song_ids: list[str], max_fetch: int = 30) -> int:
+        """维度 1：按需批量补全缺失曲风百科与纯音乐标签，并记录缓存防重复请求。"""
+        candidates = [str(sid).strip() for sid in dict.fromkeys(song_ids) if is_real_song_id(str(sid))]
+        if not candidates or max_fetch <= 0:
+            return 0
+
+        raw_cache = self.db.load_profile("enriched_song_ids", {})
+        enriched_map: dict[str, str] = dict(raw_cache) if isinstance(raw_cache, dict) else {}
+        songs_by_id = {row["song_id"]: row for row in self.db.get_songs(candidates)}
+
+        targets: list[str] = []
+        for sid in candidates:
+            row = songs_by_id.get(sid)
+            if not row or sid in enriched_map:
+                continue
+            if len(row.get("tags") or []) < 2:
+                targets.append(sid)
+                if len(targets) >= max_fetch:
+                    break
+
+        if not targets:
+            return 0
+
+        tag_updates: dict[str, list[str]] = {}
+        stamp = now_iso()
+        for sid in targets:
+            wiki = self._safe_get("/song/wiki/summary", {"id": sid})
+            new_tags = _extract_wiki_tags(wiki)
+            if not new_tags:
+                lyric = self._safe_get("/lyric", {"id": sid})
+                if _is_instrumental_lyric(lyric):
+                    new_tags = ["纯音乐"]
+
+            existing_tags = list(songs_by_id[sid].get("tags") or [])
+            merged = list(existing_tags)
+            for tag in new_tags:
+                if tag not in merged:
+                    merged.append(tag)
+            if len(merged) > len(existing_tags):
+                tag_updates[sid] = merged
+            enriched_map[sid] = stamp
+
+        if tag_updates:
+            self.db.update_song_tags(tag_updates)
+
+        if len(enriched_map) > 2000:
+            enriched_map = dict(sorted(enriched_map.items(), key=lambda kv: str(kv[1]), reverse=True)[:2000])
+        self.db.save_profile("enriched_song_ids", enriched_map)
+        return len(tag_updates)
+
     # ------------------------------------------------------------------ 候选
     def fetch_discovery_candidates(
         self,
         seed_song_ids: list[str],
         seed_artist_ids: list[str],
-        limit: int = 100,
+        limit: int = 240,
     ) -> int:
-        if not seed_song_ids and not seed_artist_ids:
+        is_cookie_mode = self.user.get("auth_mode") == "cookie" and len(self.http.cookies) > 0
+        if not seed_song_ids and not seed_artist_ids and not is_cookie_mode:
             return 0
 
         library = self.db.get_library_songs()
@@ -606,22 +795,116 @@ class NCMAdapter(BaseMusicAdapter):
         collected: dict[str, dict[str, Any]] = {}
         errors = 0
 
+        def _merge_candidate(song: Song) -> bool:
+            if song.song_id in known_ids:
+                return False
+            key = dedupe_key(song.name, song.artist_names)
+            if key in known_keys:
+                return False
+            existing = collected.get(song.song_id)
+            if existing is not None:
+                cur_tags = existing.setdefault("tags", [])
+                for tag in song.tags:
+                    if tag not in cur_tags:
+                        cur_tags.append(tag)
+                return False
+            if len(collected) >= limit:
+                return False
+            collected[song.song_id] = song.model_dump()
+            return True
+
+        # 维度 3A：Cookie 态接入云端日推与私人 FM 预召回池（UID 模式安全跳过）
+        if is_cookie_mode and len(collected) < limit:
+            daily = self._safe_get("/recommend/songs")
+            daily_tracks = (
+                ((daily or {}).get("data") or {}).get("dailySongs")
+                or (daily or {}).get("recommend")
+                or []
+            )
+            daily_cap = min(45, max(10, limit // 3))
+            daily_added = 0
+            for track in daily_tracks:
+                if track.get("id") is None or track.get("noCopyrightRcmd"):
+                    continue
+                if _merge_candidate(_song_from_track(track, "ncm_candidate", recall_channel="cloud_feed")):
+                    daily_added += 1
+                    if daily_added >= daily_cap or len(collected) >= limit:
+                        break
+
+            fm_cap = min(15, max(5, limit // 8))
+            fm_added = 0
+            for _ in range(2):
+                if fm_added >= fm_cap or len(collected) >= limit:
+                    break
+                fm_data = self._safe_get("/personal_fm")
+                for track in (fm_data or {}).get("data") or []:
+                    if track.get("id") is None or track.get("noCopyrightRcmd"):
+                        continue
+                    if _merge_candidate(_song_from_track(track, "ncm_candidate", recall_channel="cloud_feed")):
+                        fm_added += 1
+                        if fm_added >= fm_cap or len(collected) >= limit:
+                            break
+
+        # 维度 3B：相似单曲扩散
         for song_id in seed_song_ids[:SIMILAR_SONG_SEEDS]:
+            if len(collected) >= limit:
+                break
             data = self._get("/simi/song", {"id": song_id})
             if data is None:
                 errors += 1
                 continue
             for track in (data or {}).get("songs") or []:
-                song = _song_from_track(track, "ncm_candidate")
-                key = dedupe_key(song.name, song.artist_names)
-                if song.song_id in known_ids or key in known_keys or song.song_id in collected:
+                if track.get("id") is None or track.get("noCopyrightRcmd"):
                     continue
-                collected[song.song_id] = song.model_dump()
+                _merge_candidate(_song_from_track(track, "ncm_candidate", recall_channel="simi_song"))
                 if len(collected) >= limit:
                     break
-            if len(collected) >= limit:
-                break
 
+        # 维度 2：相似公共歌单共现召回（按出现频次反哺官方歌单标签）
+        if seed_song_ids and len(collected) < limit:
+            seen_playlists: set[str] = set()
+            playlist_tags_by_id: dict[str, list[str]] = {}
+            for song_id in seed_song_ids[:4]:
+                if len(seen_playlists) >= 6:
+                    break
+                pl_resp = self._safe_get("/simi/playlist", {"id": song_id, "limit": 4})
+                for pl in (pl_resp or {}).get("playlists") or []:
+                    pid = str(pl.get("id") or "").strip()
+                    if not pid or pid in seen_playlists:
+                        continue
+                    seen_playlists.add(pid)
+                    playlist_tags_by_id[pid] = [
+                        str(t).strip() for t in (pl.get("tags") or []) if str(t).strip()
+                    ]
+                    if len(seen_playlists) >= 6:
+                        break
+
+            co_tracks: dict[str, dict[str, Any]] = {}
+            co_tag_counts: dict[str, Counter[str]] = defaultdict(Counter)
+            for pid, pl_tags in playlist_tags_by_id.items():
+                track_data = self._safe_get("/playlist/track/all", {"id": pid, "limit": 30})
+                for track in (track_data or {}).get("songs") or []:
+                    if track.get("id") is None or track.get("noCopyrightRcmd"):
+                        continue
+                    sid = str(track["id"])
+                    co_tracks[sid] = track
+                    for tag in pl_tags:
+                        co_tag_counts[sid][tag] += 1
+
+            for sid, track in co_tracks.items():
+                if len(collected) >= limit:
+                    break
+                top_co_tags = [tag for tag, _ in co_tag_counts[sid].most_common(4)]
+                _merge_candidate(
+                    _song_from_track(
+                        track,
+                        "ncm_candidate",
+                        tags=top_co_tags,
+                        recall_channel="simi_playlist",
+                    )
+                )
+
+        # 维度 3D：种子歌手热门曲 + 相似歌手扩展
         artist_seeds = seed_artist_ids[:TOP_ARTIST_SEEDS]
         if artist_seeds and len(collected) < limit:
             for idx, artist_id in enumerate(artist_seeds):
@@ -635,33 +918,146 @@ class NCMAdapter(BaseMusicAdapter):
                     continue
                 added_for_artist = 0
                 for track in (data or {}).get("songs") or []:
-                    song = _song_from_track(track, "ncm_candidate")
-                    key = dedupe_key(song.name, song.artist_names)
-                    if song.song_id in known_ids or key in known_keys or song.song_id in collected:
+                    if track.get("id") is None or track.get("noCopyrightRcmd"):
                         continue
-                    collected[song.song_id] = song.model_dump()
-                    added_for_artist += 1
-                    if len(collected) >= limit or added_for_artist >= per_artist_cap:
-                        break
+                    if _merge_candidate(_song_from_track(track, "ncm_candidate", recall_channel="artist_extend")):
+                        added_for_artist += 1
+                        if len(collected) >= limit or added_for_artist >= per_artist_cap:
+                            break
+
+        if seed_artist_ids and len(collected) < limit:
+            seed_artist_set = {str(aid) for aid in seed_artist_ids}
+            simi_artist_ids: list[str] = []
+            for artist_id in seed_artist_ids[:3]:
+                simi_resp = self._safe_get("/simi/artist", {"id": artist_id})
+                for art in ((simi_resp or {}).get("artists") or [])[:3]:
+                    aid = str(art.get("id") or "").strip()
+                    if aid and aid not in seed_artist_set and aid not in simi_artist_ids:
+                        simi_artist_ids.append(aid)
+
+            for aid in simi_artist_ids[:6]:
+                if len(collected) >= limit:
+                    break
+                top_resp = self._safe_get("/artist/top/song", {"id": aid})
+                added = 0
+                for track in (top_resp or {}).get("songs") or []:
+                    if track.get("id") is None or track.get("noCopyrightRcmd"):
+                        continue
+                    if _merge_candidate(_song_from_track(track, "ncm_candidate", recall_channel="artist_extend")):
+                        added += 1
+                        if added >= 6 or len(collected) >= limit:
+                            break
 
         if collected:
             self.db.upsert_songs(list(collected.values()))
+            try:
+                self.enrich_song_tags(list(collected.keys()), max_fetch=25)
+            except Exception:
+                pass
         if errors:
             raise NCMError(f"{errors} 个候选接口调用失败，已跳过")
         return len(collected)
 
+    # ------------------------------------------------------------------ 试听片段缓存与批量可播过滤
+    def _load_trial_song_ids(self) -> dict[str, str]:
+        raw = self.db.load_profile("trial_song_ids", {})
+        if not isinstance(raw, dict):
+            return {}
+        cutoff = datetime.now().timestamp() - TRIAL_SONG_TTL_SECONDS
+        active: dict[str, str] = {}
+        for sid, stamp in raw.items():
+            sid_str = str(sid).strip()
+            if not sid_str:
+                continue
+            try:
+                if datetime.fromisoformat(str(stamp)).timestamp() >= cutoff:
+                    active[sid_str] = str(stamp)
+            except (TypeError, ValueError):
+                continue
+        return active
+
+    def _mark_trial_songs(self, song_ids: Iterable[str]) -> None:
+        cleaned = [str(sid).strip() for sid in song_ids if str(sid).strip()]
+        if not cleaned:
+            return
+        cache = self._load_trial_song_ids()
+        stamp = now_iso()
+        changed = False
+        for sid in cleaned:
+            if sid not in cache:
+                changed = True
+            cache[sid] = stamp
+        if not changed and len(cache) <= MAX_TRIAL_SONG_CACHE:
+            return
+        if len(cache) > MAX_TRIAL_SONG_CACHE:
+            cache = dict(sorted(cache.items(), key=lambda kv: kv[1], reverse=True)[:MAX_TRIAL_SONG_CACHE])
+        self.db.save_profile("trial_song_ids", cache)
+
+    def _unmark_trial_songs(self, song_ids: Iterable[str]) -> None:
+        targets = {str(sid).strip() for sid in song_ids if str(sid).strip()}
+        if not targets:
+            return
+        cache = self._load_trial_song_ids()
+        if not (targets & cache.keys()):
+            return
+        for sid in targets:
+            cache.pop(sid, None)
+        self.db.save_profile("trial_song_ids", cache)
+
+    def clear_trial_song_ids(self) -> None:
+        self._url_cache.clear()
+        self.db.save_profile("trial_song_ids", {})
+
     # ------------------------------------------------------------------ 音频直链
-    def get_song_url(self, song_id: str, level: str = "exhigh") -> dict[str, Any]:
-        """获取网易云歌曲可播放音频直链（内置 5 分钟缓存，支持 Range 拖动）。"""
+    @staticmethod
+    def _extract_free_trial(entry: dict[str, Any]) -> tuple[bool, int | None]:
+        info = entry.get("freeTrialInfo")
+        if not info:
+            return False, None
+        if isinstance(info, dict):
+            raw_end = info.get("end")
+            try:
+                trial_end = int(raw_end) if raw_end is not None else None
+            except (TypeError, ValueError):
+                trial_end = None
+            return True, trial_end
+        return True, None
+
+    @classmethod
+    def _detect_trial_clip(cls, entry: dict[str, Any], duration_ms: int = 0) -> tuple[bool, int | None]:
+        is_trial, trial_end = cls._extract_free_trial(entry)
+        if is_trial:
+            return True, trial_end
+        try:
+            stream_ms = int(entry.get("time") or 0)
+        except (TypeError, ValueError):
+            stream_ms = 0
+        if duration_ms >= 90_000 and 0 < stream_ms <= 65_000 and stream_ms < duration_ms * 0.45:
+            return True, int(stream_ms // 1000)
+        return False, None
+
+    def get_song_url(
+        self,
+        song_id: str,
+        level: str = "exhigh",
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """获取网易云歌曲可播放音频直链（内置 5 分钟缓存，支持刷新与试听降级）。"""
         sid = str(song_id).strip()
         cache_key = (sid, level)
-        cached = self._url_cache.get(cache_key)
-        if cached and cached[1] > time.time():
-            return dict(cached[0])
+        if force_refresh:
+            self._url_cache.pop(cache_key, None)
+        else:
+            cached = self._url_cache.get(cache_key)
+            if cached and cached[1] > time.time():
+                return dict(cached[0])
 
+        song_duration_ms = int(((self.db.get_song(sid)) or {}).get("duration_ms") or 0)
+        had_api_response = False
         entry: dict[str, Any] = {}
         try:
             data = self._request("/song/url/v1", {"id": sid, "level": level})
+            had_api_response = True
             items = data.get("data") or []
             if items and isinstance(items[0], dict):
                 entry = items[0]
@@ -669,17 +1065,46 @@ class NCMAdapter(BaseMusicAdapter):
             entry = {}
 
         url = str(entry.get("url") or "").strip()
+        is_trial, trial_end = self._detect_trial_clip(entry, song_duration_ms) if url else (False, None)
+
+        # 若返回 VIP 试听片段且请求了较高音质，尝试降级到标准音质看能否拿到完整版
+        if url and is_trial and level != "standard":
+            for path, req_params in (
+                ("/song/url/v1", {"id": sid, "level": "standard"}),
+                ("/song/url", {"id": sid, "br": 128000}),
+            ):
+                try:
+                    alt = self._request(path, req_params)
+                    had_api_response = True
+                    alt_items = alt.get("data") or []
+                    if alt_items and isinstance(alt_items[0], dict):
+                        alt_entry = alt_items[0]
+                        alt_url = str(alt_entry.get("url") or "").strip()
+                        alt_trial, alt_end = self._detect_trial_clip(alt_entry, song_duration_ms)
+                        if alt_url and not alt_trial:
+                            entry = alt_entry
+                            url = alt_url
+                            is_trial = False
+                            trial_end = alt_end
+                            break
+                except NCMError:
+                    continue
+
         if not url:
             try:
                 fallback = self._request("/song/url", {"id": sid})
+                had_api_response = True
                 items = fallback.get("data") or []
                 if items and isinstance(items[0], dict):
                     entry = items[0]
                     url = str(entry.get("url") or "").strip()
+                    is_trial, trial_end = self._detect_trial_clip(entry, song_duration_ms) if url else (False, None)
             except NCMError:
                 url = ""
 
         if not url:
+            if had_api_response:
+                self._mark_trial_songs([sid])
             return {
                 "ok": False,
                 "song_id": sid,
@@ -687,16 +1112,191 @@ class NCMAdapter(BaseMusicAdapter):
                 "message": "未能获取该歌曲的播放音频（可能受版权限制或网络异常）",
             }
 
+        if is_trial:
+            self._mark_trial_songs([sid])
+        else:
+            self._unmark_trial_songs([sid])
+
         result = {
             "ok": True,
             "song_id": sid,
             "url": url,
             "level": str(entry.get("level") or level),
             "br": int(entry.get("br") or 0),
-            "free_trial": bool(entry.get("freeTrialInfo")),
+            "free_trial": is_trial,
+            "free_trial_end": trial_end,
         }
         self._url_cache[cache_key] = (result, time.time() + 300)
         return dict(result)
+
+    def filter_playable_songs(
+        self,
+        songs: list[Any],
+        limit: int,
+        level: str = "exhigh",
+    ) -> list[Any]:
+        """批量预检歌曲可播性，过滤仅试听片段或无版权曲目并缓存完整直链。"""
+        if not songs or limit <= 0:
+            return []
+
+        trial_map = self._load_trial_song_ids()
+        now_ts = time.time()
+        playable: list[Any] = []
+        pending: list[Any] = []
+
+        def _cache_playable(sid: str, entry: dict[str, Any], used_level: str) -> None:
+            res = {
+                "ok": True,
+                "song_id": sid,
+                "url": str(entry.get("url") or "").strip(),
+                "level": str(entry.get("level") or used_level),
+                "br": int(entry.get("br") or 0),
+                "free_trial": False,
+                "free_trial_end": None,
+            }
+            self._url_cache[(sid, level)] = (res, time.time() + 300)
+
+        def _flush_pending() -> None:
+            nonlocal pending
+            if not pending:
+                return
+            batch = pending
+            pending = []
+            batch_ids = [str(s.song_id).strip() for s in batch]
+            duration_by_id = {
+                str(s.song_id).strip(): int(getattr(s, "duration_ms", 0) or 0)
+                for s in batch
+            }
+
+            try:
+                resp = self._request("/song/url/v1", {"id": ",".join(batch_ids), "level": level})
+            except NCMError:
+                # 瞬时网络异常时放行本批，避免误拉黑可播曲目
+                for song in batch:
+                    if len(playable) >= limit:
+                        break
+                    playable.append(song)
+                return
+
+            entries: dict[str, dict[str, Any]] = {
+                str(item.get("id")): item
+                for item in (resp.get("data") or [])
+                if isinstance(item, dict) and item.get("id") is not None
+            }
+
+            confirmed_playable: set[str] = set()
+            downgrade_ids: list[str] = []
+            for sid in batch_ids:
+                entry = entries.get(sid) or {}
+                url = str(entry.get("url") or "").strip()
+                is_trial, _ = self._detect_trial_clip(entry, duration_by_id.get(sid, 0)) if url else (False, None)
+                if url and not is_trial:
+                    confirmed_playable.add(sid)
+                    _cache_playable(sid, entry, level)
+                else:
+                    downgrade_ids.append(sid)
+
+            verdict_known = level == "standard"
+            if downgrade_ids:
+                still_bad = list(downgrade_ids)
+                if level != "standard":
+                    try:
+                        alt_v1 = self._request(
+                            "/song/url/v1",
+                            {"id": ",".join(still_bad), "level": "standard"},
+                        )
+                        verdict_known = True
+                        alt_map = {
+                            str(item.get("id")): item
+                            for item in (alt_v1.get("data") or [])
+                            if isinstance(item, dict) and item.get("id") is not None
+                        }
+                        next_bad: list[str] = []
+                        for sid in still_bad:
+                            alt_entry = alt_map.get(sid) or {}
+                            alt_url = str(alt_entry.get("url") or "").strip()
+                            alt_trial, _ = (
+                                self._detect_trial_clip(alt_entry, duration_by_id.get(sid, 0))
+                                if alt_url
+                                else (False, None)
+                            )
+                            if alt_url and not alt_trial:
+                                confirmed_playable.add(sid)
+                                _cache_playable(sid, alt_entry, "standard")
+                            else:
+                                next_bad.append(sid)
+                        still_bad = next_bad
+                    except NCMError:
+                        pass
+
+                if still_bad:
+                    try:
+                        alt_legacy = self._request(
+                            "/song/url",
+                            {"id": ",".join(still_bad), "br": 128000},
+                        )
+                        verdict_known = True
+                        leg_map = {
+                            str(item.get("id")): item
+                            for item in (alt_legacy.get("data") or [])
+                            if isinstance(item, dict) and item.get("id") is not None
+                        }
+                        next_bad = []
+                        for sid in still_bad:
+                            leg_entry = leg_map.get(sid) or {}
+                            leg_url = str(leg_entry.get("url") or "").strip()
+                            leg_trial, _ = (
+                                self._detect_trial_clip(leg_entry, duration_by_id.get(sid, 0))
+                                if leg_url
+                                else (False, None)
+                            )
+                            if leg_url and not leg_trial:
+                                confirmed_playable.add(sid)
+                                _cache_playable(sid, leg_entry, "standard")
+                            else:
+                                next_bad.append(sid)
+                        still_bad = next_bad
+                    except NCMError:
+                        pass
+
+                if verdict_known and still_bad:
+                    self._mark_trial_songs(still_bad)
+                    for sid in still_bad:
+                        trial_map[sid] = "1"
+
+            for song in batch:
+                if len(playable) >= limit:
+                    break
+                sid = str(song.song_id).strip()
+                if sid in confirmed_playable:
+                    playable.append(song)
+                elif not verdict_known and sid not in trial_map:
+                    playable.append(song)
+
+        batch_size = min(30, max(limit * 2, 20))
+        for song in songs:
+            if len(playable) >= limit:
+                break
+            sid = str(song.song_id).strip()
+            if getattr(song, "local_path", None) or not is_real_song_id(sid):
+                playable.append(song)
+                continue
+            if sid in trial_map:
+                continue
+            cached = self._url_cache.get((sid, level))
+            if cached and cached[1] > now_ts:
+                info = cached[0]
+                if info.get("ok") and info.get("url") and not info.get("free_trial"):
+                    playable.append(song)
+                continue
+            pending.append(song)
+            if len(pending) >= batch_size:
+                _flush_pending()
+
+        if len(playable) < limit and pending:
+            _flush_pending()
+
+        return playable[:limit]
 
     # ------------------------------------------------------------------ 反馈双向同步
     def sync_feedback(self, song_id: str, action: str) -> tuple[bool, str]:

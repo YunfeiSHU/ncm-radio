@@ -28,9 +28,10 @@ CREATE TABLE IF NOT EXISTS songs (
     publish_year  INTEGER,
     duration_ms   INTEGER NOT NULL DEFAULT 0,
     tags          TEXT NOT NULL DEFAULT '[]',
-    popularity    REAL NOT NULL DEFAULT 0,
-    source        TEXT NOT NULL DEFAULT 'ncm_candidate',
-    local_path    TEXT,
+    popularity     REAL NOT NULL DEFAULT 0,
+    source         TEXT NOT NULL DEFAULT 'ncm_candidate',
+    recall_channel TEXT NOT NULL DEFAULT '',
+    local_path     TEXT,
     cover_url     TEXT NOT NULL DEFAULT '',
     updated_at    TEXT NOT NULL
 );
@@ -118,6 +119,8 @@ class Database:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(songs)").fetchall()}
             if "cover_url" not in cols:
                 conn.execute("ALTER TABLE songs ADD COLUMN cover_url TEXT NOT NULL DEFAULT ''")
+            if "recall_channel" not in cols:
+                conn.execute("ALTER TABLE songs ADD COLUMN recall_channel TEXT NOT NULL DEFAULT ''")
 
     def clear(self) -> None:
         """清空所有业务表（测试用）。"""
@@ -146,6 +149,7 @@ class Database:
                     _dumps(song.tags),
                     song.popularity,
                     song.source,
+                    song.recall_channel,
                     song.local_path,
                     song.cover_url,
                     song.updated_at or now_iso(),
@@ -158,8 +162,8 @@ class Database:
                 """
                 INSERT INTO songs (song_id, name, artist_ids, artist_names, album_name,
                                    publish_year, duration_ms, tags, popularity, source,
-                                   local_path, cover_url, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   recall_channel, local_path, cover_url, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(song_id) DO UPDATE SET
                     name = excluded.name,
                     artist_ids = excluded.artist_ids,
@@ -167,9 +171,10 @@ class Database:
                     album_name = excluded.album_name,
                     publish_year = excluded.publish_year,
                     duration_ms = excluded.duration_ms,
-                    tags = excluded.tags,
+                    tags = CASE WHEN excluded.tags != '[]' THEN excluded.tags ELSE songs.tags END,
                     popularity = excluded.popularity,
                     source = excluded.source,
+                    recall_channel = COALESCE(NULLIF(excluded.recall_channel, ''), songs.recall_channel),
                     local_path = COALESCE(excluded.local_path, songs.local_path),
                     cover_url = COALESCE(NULLIF(excluded.cover_url, ''), songs.cover_url),
                     updated_at = excluded.updated_at
@@ -203,6 +208,19 @@ class Database:
                 "UPDATE songs SET cover_url = ? WHERE song_id = ? AND (cover_url = '' OR cover_url IS NULL)",
                 rows,
             )
+        return len(rows)
+
+    def update_song_tags(self, tag_map: dict[str, list[str]]) -> int:
+        """批量更新歌曲标签列表。"""
+        rows = [
+            (_dumps([str(t).strip() for t in tags if str(t).strip()]), str(sid))
+            for sid, tags in tag_map.items()
+            if sid and tags
+        ]
+        if not rows:
+            return 0
+        with self._lock, self.connect() as conn:
+            conn.executemany("UPDATE songs SET tags = ? WHERE song_id = ?", rows)
         return len(rows)
 
     def count_songs(self, source: str | None = None) -> int:

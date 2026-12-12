@@ -25,11 +25,12 @@ class Song(BaseModel):
     tags: list[str] = Field(default_factory=list)
     popularity: float = 0.0
     source: Literal["ncm_fav", "ncm_playlist", "ncm_candidate", "local_file"] = "ncm_candidate"
+    recall_channel: str = ""
     local_path: str | None = None
     cover_url: str = ""
     updated_at: str = Field(default_factory=now_iso)
 
-    @field_validator("cover_url", mode="before")
+    @field_validator("cover_url", "recall_channel", mode="before")
     @classmethod
     def _coerce_cover_url(cls, value):  # noqa: ANN001
         return str(value or "").strip()
@@ -113,6 +114,7 @@ class RecommendedSong(BaseModel):
     tags: list[str] = Field(default_factory=list)
     popularity: float = 0.0
     source: str = "ncm_candidate"
+    recall_channel: str = ""
     local_path: str | None = None
     cover_url: str = ""
     is_favorite: bool = False
@@ -151,6 +153,19 @@ class SeedSongBrief(BaseModel):
     score: float = 0.0
 
 
+class ProfileOverrides(BaseModel):
+    pin_tags: list[str] = Field(default_factory=list)
+    ban_tags: list[str] = Field(default_factory=list)
+    pin_artists: list[str] = Field(default_factory=list)
+    ban_artists: list[str] = Field(default_factory=list)
+
+
+class ProfileOverrideRequest(BaseModel):
+    kind: Literal["tag", "artist"]
+    value: str = Field(..., min_length=1, max_length=80)
+    action: Literal["pin", "ban", "clear"]
+
+
 class ProfileSummary(BaseModel):
     top_artists: list[ArtistWeight] = Field(default_factory=list)
     top_tags: list[TagWeight] = Field(default_factory=list)
@@ -161,12 +176,13 @@ class ProfileSummary(BaseModel):
     total_playlists: int = 0
     total_plays: int = 0
     summary_text: str = ""
+    overrides: ProfileOverrides = Field(default_factory=ProfileOverrides)
     updated_at: str | None = None
 
 
 class SyncRequest(BaseModel):
     fetch_candidates: bool = True
-    candidate_limit: int = 120
+    candidate_limit: int = 240
     local_dir: str | None = None
 
 
@@ -215,3 +231,7 @@ class SettingsPayload(BaseModel):
     explore_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     max_per_artist: int | None = Field(default=None, ge=1, le=10)
     rediscover_min_age_days: int | None = Field(default=None, ge=1, le=3650)
+    preset: Literal["comfort", "balanced", "dig", "retro", "custom"] | None = None
+    artist_tag_balance: float | None = Field(default=None, ge=0.0, le=1.0)
+    niche_bias: float | None = Field(default=None, ge=0.0, le=1.0)
+    cloud_pool_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
