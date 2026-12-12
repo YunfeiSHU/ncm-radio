@@ -1,16 +1,45 @@
 # 网易云随心听 · 桌面私人电台 (`NcmRadio`)
 
-一款运行在 Windows 桌面的本地网易云音乐双轨推荐播放器：无需额外 Node.js 服务、无需重型机器学习框架，启动即可弹出迷你桌面电台小窗直接听歌，并支持托盘驻留、全局快捷键、本地曲库扫描与可解释的个性化推荐。
+一款运行在 Windows 桌面的本地网易云音乐双轨推荐播放器：无需额外 Node.js 服务、无需重型机器学习框架，启动即可弹出迷你桌面电台小窗直接听歌，并支持托盘驻留、全局快捷键、个人音乐脸谱调参、本地曲库扫描与试听片段主动过滤。
+
+## 界面预览
+
+> **«镜外暮林 / 镜外晴空»** 桌面浮窗：默认 `360 × 176 px` 无边框极简迷你态，支持一键切换日/夜双主题；点击右上角 `⚙` 向下展开 `360 × 448 px` 三页控制抽屉（调参 / 脸谱 / 账号）。
+
+<table>
+  <tr>
+    <th align="center">日间 · 镜外晴空（<code>360 × 176</code>）</th>
+    <th align="center">夜间 · 镜外暮林（<code>360 × 176</code>）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/mini-light.png" width="360" alt="日间迷你态 · 镜外晴空" /></td>
+    <td align="center"><img src="docs/screenshots/mini-dark.png" width="360" alt="夜间迷你态 · 镜外暮林" /></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <th align="center">抽屉 · 定制调参（<code>调参</code>）</th>
+    <th align="center">抽屉 · 个人脸谱（<code>脸谱</code>）</th>
+    <th align="center">抽屉 · 账号与同步（<code>账号</code>）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/drawer-tune.png" width="260" alt="抽屉调参面板" /></td>
+    <td align="center"><img src="docs/screenshots/drawer-persona.png" width="260" alt="个人音乐脸谱雷达图与基因胶囊" /></td>
+    <td align="center"><img src="docs/screenshots/drawer-account.png" width="260" alt="账号绑定与数据源同步" /></td>
+  </tr>
+</table>
+
+---
 
 ## 核心特性
 
-- **极简桌面体验**：基于 `pywebview`（无边框 `frameless=True` + Win11 DWM 原生圆角/亚克力）+ **React / Tailwind CSS / Framer Motion** 前端与内嵌 `FastAPI`，默认仅 `360 × 176 px`，支持自由拖拽、折叠设置抽屉、关闭最小化到托盘、开机自启（`--minimized`）与 `ncmradio://` 协议唤醒。
+- **极简桌面体验**：基于 `pywebview`（无边框 `frameless=True` + Win11 DWM 原生圆角/亚克力）+ **React / Tailwind CSS / Framer Motion** 前端与内嵌 `FastAPI`，默认仅 `360 × 176 px`（展开抽屉 `360 × 448 px`），支持封面抽取双色渐变、星尘交互进度条、自由拖拽、关闭最小化到托盘、开机自启（`--minimized`）与 `ncmradio://` 协议唤醒。
+- **个人音乐脸谱与定制调参**：纯本地构建六轴曲风雷达图与标签/歌手基因胶囊，支持轻点基因实时循环 **置顶强化（Pin）→ 屏蔽降权（Ban）→ 恢复**，并提供 **舒适 / 均衡 / 挖宝 / 怀旧** 四档预设及「探索度、歌手↔曲风、大众↔小众、云端日推/FM 占比」细粒度滑块。
+- **多路召回、MMR 重排与试听过滤**：整合云端日推/私人 FM、相似单曲、相似歌单共现与百科曲风标签，叠加 2 小时短期跳过衰减与 MMR 多样性打散；批量预检曲目直链与自动标准音质降级，主动剔除仅 VIP 试听片段或无版权曲目并补足完整歌单。
 - **全局快捷键**：`Ctrl+Alt+M` 显示/隐藏窗口、`Ctrl+Alt+P` 播放/暂停、`Ctrl+Alt+Right` 下一首、`Ctrl+Alt+L` 红心喜欢当前歌曲（无需管理员权限）。
-- **纯 Python 直连网易云**：内置 `weapi` / `eapi` 加密客户端直接请求 `music.163.com`，支持 Cookie 导入（DPAPI 加密落盘）或主页链接/UID 同步。
-- **双态推荐与网易云双向同步**：
-  - **发现新歌 / 听过的歌**：极简两档切换（切换不打断当前播放），融合播放频次、歌手/标签/年代/热度匹配与可控探索度，严格同曲跨版本去重。
-  - **双向同步**：点击 `♥` 红心（含取消红心）同步调用网易云 `/weapi/song/like`；点击 `✕` 不喜欢同步调用 `/weapi/v1/radio/trash/add` 写入不再推荐。
-- **内置流媒体与本地曲库**：服务端 Range 代理播放网易云音频流与本地封面缓存；也支持 `local_dir` 模式扫描本地 `.mp3/.flac/.m4a` 等音频元数据并直接播放。
+- **纯 Python 直连网易云 & 渐进流缓存**：内置 `weapi` / `eapi` 加密客户端直接请求 `music.163.com`（支持 DPAPI 加密落盘 Cookie 或主页链接/UID 绑定）；内置 `AudioStreamCache` 支持音频分块磁盘缓存与 `Range` 断点自动续传，彻底避免长流中断导致的播到一半跳歌；亦支持 `local_dir` 扫描本地 `.mp3/.flac/.m4a` 曲库直接播放。
+- **双态推荐与网易云双向同步**：**新歌 / 听过** 无打断切换；点击 `♥` 红心（含取消）同步写入网易云 `/weapi/song/like`，点击 `✕` 不喜欢同步写入 `/weapi/v1/radio/trash/add`。
 
 ---
 
